@@ -178,6 +178,12 @@ def load_frame(paths, dark_paths=None, raw_format=None):
                   n_frames=len(stack),
                   timestamp=datetime.fromtimestamp(os.path.getmtime(paths[0])))
     frame.notes.extend(sorted({n for n in notes if n}))
+    # Real frames always differ by noise; identical ones are one image saved repeatedly
+    if len(stack) > 1:
+        n_unique = len({s.tobytes() for s in stack})
+        if n_unique < len(stack):
+            frame.notes.append(f"WARNING: only {n_unique} of {len(stack)} frames are distinct; the same "
+                               "image was saved more than once (was the camera streaming when saving?)")
     if frame.bit_depth < 12:
         frame.notes.append(f"{frame.bit_depth}-bit input: limited dynamic range; "
                            "save Mono12/Mono16 (.raw or 16-bit TIFF) from Arena for precision work")
@@ -186,6 +192,9 @@ def load_frame(paths, dark_paths=None, raw_format=None):
         dark = load_frame(dark_paths, raw_format=raw_format)
         if dark.image.shape != frame.image.shape:
             raise ValueError("Dark frame size does not match the image")
+        if dark.bit_depth != frame.bit_depth:
+            raise ValueError(f"Dark frame is {dark.bit_depth}-bit but the image is {frame.bit_depth}-bit; "
+                             "take the dark in the same pixel format as the image")
         frame.image = frame.image - dark.image
         frame.dark_subtracted = True
 

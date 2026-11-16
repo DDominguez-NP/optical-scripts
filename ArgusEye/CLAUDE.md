@@ -63,6 +63,20 @@ Bare-bones single-pair analysis is built: `ArgusEye.py` (CLI, report, outputs), 
      - match the axial position of both gratings, then take two reference shots ~2 mm apart to measure the k1 sensitivity;
      - give the camera a 30–60 min warm-up;
      - log the camera temperature, if Arena exposes DeviceTemperature.
+- Alignment mode (2026-11-16): `ArgusEye.py --align [--ref …] [--shift-mm δ]` fits the reference only. It reports the spot size (focus), F with its frame-to-frame uncertainty, and the pattern centre vs the sensor centre, and appends each run to `output/align_log.csv`.
+  - With `--shift-mm` (grating moved δ toward the lens since the previous run), it gives the camera offset from the back focal plane, Δz = (ΔF/F)·f²/δ, plus the SM1V05 correction (0.635 mm/turn).
+  - Rationale: F_apparent = f + Δz(1 − d/f). At the back focal plane, the scale doesn't depend on the grating position. Off it, a reference/sample position difference δ biases the result by about Δz·δ/f², which is the likely cause of the MS-500 mismatch.
+  - Verified on synthetic data: an imposed 280 ppm change gave Δz 0.200 mm.
+  - Bench results (2026-11-16, MS-460, 5 mm grating moves):
+    - test 1: camera 3.4 mm short of the back focal plane; lens tube rebuilt;
+    - test 2: 0.40 mm beyond;
+    - test 3 (`Images/185mm_*`, `180mm_*`): 0.058 mm short (ΔF +81 ppm), F = 59.97 mm, spot σ 3.6 px.
+  - Residual sensitivity is Δz/f² ≈ 16 ppm per mm of reference/DOE position difference, so keep both parts within ~1 mm of the same position.
+  - Next: collimation check (spot size vs tube setting; σ 3.6 px vs ~2.5 px expected), then re-measure the MS-500.
+- 2026-11-16 fixes:
+  - images given on the command line no longer pick up the config's dark frames;
+  - a dark whose bit depth differs from the images is rejected;
+  - identical (re-saved) frames raise a warning.
 - Deferred: A–B–A sequencing, Allan deviation, live acquisition, dark frames from capture, tilt checks.
 
 ## Related Keyence task (later)

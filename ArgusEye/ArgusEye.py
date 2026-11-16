@@ -134,13 +134,17 @@ def reference_period(ref_cfg, nx, ny, wavelength_nm):
                 interim_reason="reference period is the datasheet nominal, not a measurement")
 
 
+def _detection_args(det):
+    return dict(threshold_sigma=det.getfloat('threshold_sigma', 8.0),
+                min_area=det.getint('min_area_px', 20),
+                saturation_fraction=det.getfloat('saturation_fraction', 0.98))
+
+
 def analyse(ref_frame, sample_frame, config):
     cam, det = config['camera'], config['detection']
     ref_cfg, smp_cfg = config['reference'], config['sample']
     wavelength_nm = config['wavelength'].getfloat('wavelength_nm')
-    det_args = dict(threshold_sigma=det.getfloat('threshold_sigma', 8.0),
-                    min_area=det.getint('min_area_px', 20),
-                    saturation_fraction=det.getfloat('saturation_fraction', 0.98))
+    det_args = _detection_args(det)
 
     rnx, rny = ref_cfg.getint('nx'), ref_cfg.getint('ny')
     snx, sny = smp_cfg.getint('nx'), smp_cfg.getint('ny')
@@ -457,6 +461,128 @@ def make_plots(out_dir, r, names):
     plt.close(fig)
 
 
+# --- Alignment mode -------------------------------------------------------------------------
+#
+# Puts the camera in the Fourier lens's back focal plane (BFP), using the reference grating alone.
+#   Focus:    spot size (Gaussian sigma) is smallest at the beam focus, which is the BFP when the
+#             input beam is collimated. Coarse: the depth of focus is about +/-1.4 mm.
+#   Position: with the camera a distance dz beyond the BFP and the grating a distance d before the
+#             lens, the apparent scale is F = f + dz * (1 - d / f). Moving the grating toward the lens
+#             by delta changes F by dF/F = dz * delta / f^2, so dz = (dF/F) * f^2 / delta. At the BFP
+#             (dz = 0) the scale does not depend on where the grating sits, which is what makes the
+#             substitution insensitive to the reference and sample positions.
+# Each run is appended to <output_dir>/align_log.csv and compared with the previous run.
+
+SM1_TURN_MM = 0.635            # SM1 thread (40 TPI): lens-to-sensor change per turn of the SM1V05 tube
+ALIGN_LOG = 'align_log.csv'
+ALIGN_FIELDS = ['time', 'files', 'n_frames', 'F_px', 'F_mm', 'u_F_mean_ppm', 'sigma_median_px',
+                'sigma_min_px', 'sigma_max_px', 'rms_px', 'spots_used', 'saturated', 'peak_fraction',
+                'centre_x_px', 'centre_y_px', 'shift_mm', 'dz_mm']
+
+
+def _read_last_align(path):
+    if not os.path.exists(path):
+        return None
+    with open(path, newline='') as f:
+        rows = list(csv.DictReader(f))
+    return rows[-1] if rows else None
+
+
+def align(ref_files, ref_dark, raw_format, config, shift_mm, out_root):
+    cam, det, ref_cfg = config['camera'], config['detection'], config['reference']
+    pitch_mm = cam.getfloat('pixel_pitch_um') * 1e-3
+    F0 = cam.getfloat('focal_length_mm') / pitch_mm
+    model = lattice.DistortionModel.parse(det.get('distortion', 'k1'))
+    det_args = _detection_args(det)
+    rnx, rny = ref_cfg.getint('nx'), ref_cfg.getint('ny')
+    info = reference_period(ref_cfg, rnx, rny, config['wavelength'].getfloat('wavelength_nm'))
+
+    def fit(frame):
+        pat = spots.measure_pattern(frame, rnx, rny, **det_args)
+        return pat, lattice.fit_reference(pat, info['sin_x'], info['sin_y'], F0, model,
+                                          leave_one_out=False)
+
+    frame = sources.load_frame(ref_files, ref_dark, raw_format)
+    pat, rf = fit(frame)
+    F, f_mm = rf.F, rf.F * pitch_mm
+
+    # How well the mean F is known: from the scatter between the individual frames
+    u_mean_ppm = None
+    if len(ref_files) > 1:
+        Fs = np.array([fit(sources.load_frame(p, ref_dark, raw_format))[1].F for p in ref_files])
+        scatter_ppm = Fs.std(ddof=1) / Fs.mean() * 1e6
+        u_mean_ppm = scatter_ppm / np.sqrt(len(Fs))
+
+    sig = np.array([s.sigma_px for s in pat.used if np.isfinite(s.sigma_px)])
+    saturated = sum(s.saturated for s in pat.spots)
+    peak_fraction = max(s.peak for s in pat.spots) / frame.full_scale
+    h, w = frame.image.shape
+    c = rf.c
+
+    print(f"\nArgusEye alignment  {datetime.now():%Y-%m-%d %H:%M:%S}   {len(ref_files)} file(s), "
+          f"{frame.n_frames} frame(s){'' if frame.dark_subtracted else ', no dark frame'}")
+    print(f"  spots used {len(pat.used)}/{rnx * rny}   saturated {saturated}   "
+          f"brightest peak {peak_fraction:.0%} of full scale   fit rms {_rms(rf.residuals):.3f} px")
+    print(f"  focus:  spot sigma median {np.median(sig):.2f} px (range {sig.min():.2f}-{sig.max():.2f}); "
+          "smallest is best focus, about 2.5-3 px expected")
+    print(f"  scale:  F = {F:.1f} px = {f_mm:.4f} mm"
+          + (f"   (frame-to-frame scatter {scatter_ppm:.0f} ppm, mean known to +/-{u_mean_ppm:.0f} ppm)"
+             if u_mean_ppm is not None else "   (single file: give ~10 frames to judge changes)"))
+    dx, dy = c[0] - (w - 1) / 2, c[1] - (h - 1) / 2
+    print(f"  pattern centre (zero order) at ({c[0]:.1f}, {c[1]:.1f}) px: "
+          f"{abs(dx):.0f} px {'right' if dx >= 0 else 'left'} of and {abs(dy):.0f} px "
+          f"{'below' if dy >= 0 else 'above'} the sensor centre")
+    for note in frame.notes:
+        print(f"  note: {note}")
+
+    os.makedirs(out_root, exist_ok=True)
+    log_path = os.path.join(out_root, ALIGN_LOG)
+    prev = _read_last_align(log_path)
+    dz = None
+    if prev:
+        dF = F / float(prev['F_px']) - 1
+        u_prev = float(prev['u_F_mean_ppm']) if prev['u_F_mean_ppm'] else None
+        u_dF = (np.hypot(u_mean_ppm, u_prev) * 1e-6
+                if u_mean_ppm is not None and u_prev is not None else None)
+        print(f"\n  since the previous run ({prev['time']}): F {dF * 1e6:+.0f} ppm"
+              + (f" (+/-{u_dF * 1e6:.0f})" if u_dF else "")
+              + f", spot sigma {np.median(sig) - float(prev['sigma_median_px']):+.2f} px")
+        if shift_mm:
+            dz = dF * f_mm ** 2 / shift_mm
+            u_dz = u_dF * f_mm ** 2 / abs(shift_mm) if u_dF else None
+            moved = f"grating moved {abs(shift_mm):.2f} mm {'toward' if shift_mm > 0 else 'away from'} the lens"
+            if u_dz is not None and abs(dz) < 2 * u_dz:
+                print(f"  {moved}: F did not change; the camera is at the back focal plane "
+                      f"to within +/-{2 * u_dz:.3f} mm")
+            else:
+                where = 'beyond' if dz > 0 else 'short of'
+                fix = 'shorten' if dz > 0 else 'lengthen'
+                print(f"  {moved}: the camera is {abs(dz):.3f} mm {where} the back focal plane"
+                      + (f" (+/-{u_dz:.3f})" if u_dz else ""))
+                print(f"  -> {fix} the lens-to-sensor distance by {abs(dz):.3f} mm "
+                      f"({abs(dz) / SM1_TURN_MM:.2f} turn of the SM1V05), then repeat the two-position test")
+    elif shift_mm:
+        print("\n  no previous --align run in the log: run once at the first grating position, "
+              "then again with --shift-mm after moving it")
+
+    new = not os.path.exists(log_path)
+    with open(log_path, 'a', newline='') as f:
+        wr = csv.DictWriter(f, ALIGN_FIELDS)
+        if new:
+            wr.writeheader()
+        wr.writerow(dict(time=f"{datetime.now():%Y-%m-%d %H:%M:%S}",
+                         files=os.path.basename(ref_files[0]) + (f" (+{len(ref_files) - 1})" if len(ref_files) > 1 else ""),
+                         n_frames=frame.n_frames, F_px=f"{F:.3f}", F_mm=f"{f_mm:.5f}",
+                         u_F_mean_ppm=f"{u_mean_ppm:.1f}" if u_mean_ppm is not None else '',
+                         sigma_median_px=f"{np.median(sig):.3f}", sigma_min_px=f"{sig.min():.3f}",
+                         sigma_max_px=f"{sig.max():.3f}", rms_px=f"{_rms(rf.residuals):.4f}",
+                         spots_used=len(pat.used), saturated=saturated, peak_fraction=f"{peak_fraction:.3f}",
+                         centre_x_px=f"{c[0]:.2f}", centre_y_px=f"{c[1]:.2f}",
+                         shift_mm='' if shift_mm is None else shift_mm,
+                         dz_mm='' if dz is None else f"{dz:.4f}"))
+    print(f"\n  logged to {log_path}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Argus DOE diffraction-angle measurement")
     parser.add_argument('--config', default=os.path.join(SCRIPT_DIR, 'config.ini'))
@@ -466,23 +592,45 @@ def main():
     parser.add_argument('--sample-dark', nargs='+', help="dark frame(s) for the sample")
     parser.add_argument('--out', help="output folder (default: from config)")
     parser.add_argument('--no-plots', action='store_true')
+    parser.add_argument('--align', action='store_true',
+                        help="alignment mode: fit the reference images only and report focus (spot size), "
+                             "camera scale F and its change since the previous --align run")
+    parser.add_argument('--shift-mm', type=float,
+                        help="with --align: how far the reference grating was moved along the beam since the "
+                             "previous --align run, mm (positive = toward the lens); gives the camera's "
+                             "offset from the back focal plane")
     args = parser.parse_args()
 
     config = load_configuration(args.config)
     paths = config['paths']
     def pick(cli, key):
         return _split_paths(','.join(cli) if cli else paths.get(key, ''))
-    ref_files = pick(args.ref, 'reference_images')
-    smp_files = pick(args.sample, 'sample_images')
-    ref_dark = pick(args.ref_dark, 'reference_darks')
-    smp_dark = pick(args.sample_dark, 'sample_darks')
-    if not ref_files or not smp_files:
-        parser.error("reference and sample images are required (command line or [paths] in config.ini)")
 
+    def pick_dark(cli_images, cli_dark, key):
+        # Images given on the command line take darks from the command line only: the config's
+        # darks belong to the config's images
+        if cli_dark:
+            return _split_paths(','.join(cli_dark))
+        return [] if cli_images else _split_paths(paths.get(key, ''))
     cam = config['camera']
     raw_format = sources.RawFormat(width=cam.getint('raw_width', 1280),
                                    height=cam.getint('raw_height', 1024),
                                    pixel_format=cam.get('raw_pixel_format', 'auto'))
+    ref_files = pick(args.ref, 'reference_images')
+    ref_dark = pick_dark(args.ref, args.ref_dark, 'reference_darks')
+    if args.align:
+        if not ref_files:
+            parser.error("--align needs reference images (--ref or [paths] reference_images)")
+        out_root = args.out or _resolve(paths.get('output_dir', 'output'))
+        align(ref_files, ref_dark or None, raw_format, config, args.shift_mm, out_root)
+        return
+    if args.shift_mm is not None:
+        parser.error("--shift-mm is only used with --align")
+    smp_files = pick(args.sample, 'sample_images')
+    smp_dark = pick_dark(args.sample, args.sample_dark, 'sample_darks')
+    if not ref_files or not smp_files:
+        parser.error("reference and sample images are required (command line or [paths] in config.ini)")
+
     ref_frame = sources.load_frame(ref_files, ref_dark or None, raw_format)
     smp_frame = sources.load_frame(smp_files, smp_dark or None, raw_format)
     names = (config['reference'].get('name', 'reference'), config['sample'].get('name', 'sample'))

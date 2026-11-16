@@ -158,7 +158,8 @@ def detect_candidates(resid, noise, threshold_sigma, min_area):
     area = ndimage.sum_labels(np.ones_like(resid), labels, index)
     weights = np.clip(resid, 0, None)
     flux = ndimage.sum_labels(weights, labels, index)
-    com = np.array(ndimage.center_of_mass(weights, labels, index))     # (row, col)
+    with np.errstate(invalid='ignore', divide='ignore'):   # blobs with no positive flux; dropped below
+        com = np.array(ndimage.center_of_mass(weights, labels, index))     # (row, col)
     # Second moment of each blob, for the typical spot size
     rr, cc = np.indices(resid.shape)
     m2 = ndimage.sum_labels(weights * (rr ** 2 + cc ** 2), labels, index) / np.maximum(flux, 1e-12)
