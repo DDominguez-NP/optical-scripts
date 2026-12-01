@@ -14,7 +14,9 @@
 # runs (grating_rot_deg 0/180 vs 90/270) and reported separately.
 #
 # Quick mode (--quick) measures from one scale image and one grating image without stepping
-# (about 100-150 ppm at k=2).
+# (about 100-150 ppm at k=2). Keyence mode (--keyence) uses the microscope's own um/px (about
+# 1%). Stage mode (--stage, stage.py) steps across the grating with the Keyence XY stage readout
+# as the length reference (limited by the uncalibrated stage scale; see [stage_mode]).
 #
 # Paths and options come from config.ini next to this script; see python KeyMaster.py --help.
 
@@ -36,7 +38,7 @@ import ticks
 import grating
 import period
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -597,7 +599,7 @@ def run(args):
 
 # budget terms common to the x and y runs (same scale, same thermal model)
 SHARED_TERMS = ('scale certificate', 'certificate interpolation', 'temperature',
-                'Keyence calibration', 'lens distortion')
+                'Keyence calibration', 'lens distortion', 'stage scale')
 
 
 def write_period_file(out_dir, cfg, s, per_axis, axes_angles, method, traceable,
@@ -661,6 +663,7 @@ def keyence_mode(args):
     import keyence
     cfg_path = args.config or os.path.join(SCRIPT_DIR, 'config.ini')
     cfg = load_configuration(cfg_path)
+    apply_grating_overrides(cfg, args)
     base = os.path.dirname(os.path.abspath(cfg_path))
     s = settings(cfg)
     kc = cfg['keyence'] if cfg.has_section('keyence') else {}
@@ -790,6 +793,109 @@ def keyence_mode(args):
     return data
 
 
+# ---------------------------------------------------------------- grating overrides
+
+def apply_grating_overrides(cfg, args):
+    """--grating-name / --period / --period-y / --orders replace the [grating] values."""
+    gr = cfg['grating']
+    if getattr(args, 'grating_name', None):
+        gr['name'] = args.grating_name
+        gr['axis_definition'] = (f"x: the lattice axis along the stage travel with --rot 0; "
+                                 f"set by the operator for {args.grating_name}")
+    if getattr(args, 'period', None):
+        gr['period_x_um'] = str(args.period)
+        gr['period_y_um'] = str(args.period_y or args.period)
+    elif getattr(args, 'period_y', None):
+        gr['period_y_um'] = str(args.period_y)
+    if getattr(args, 'orders', None):
+        gr['orders_x'] = gr['orders_y'] = args.orders
+
+
+# ---------------------------------------------------------------- stage mode
+
+def stage_mode(args):
+    """Period with the Keyence XY stage as the length reference (no micrometer). NOT traceable.
+
+    See stage.py. The images are a stepped run across the grating (forward and reverse passes);
+    stage positions come from the VHX TIFFs or from --stage-table."""
+    import glob
+    import keyence
+    import stage
+    cfg_path = args.config or os.path.join(SCRIPT_DIR, 'config.ini')
+    cfg = load_configuration(cfg_path)
+    apply_grating_overrides(cfg, args)
+    base = os.path.dirname(os.path.abspath(cfg_path))
+    s = settings(cfg)
+    kc = cfg['keyence'] if cfg.has_section('keyence') else {}
+    factor = float(kc.get('tag17_factor', '') or keyence.TAG17_FACTOR)
+    mpp_override = float(kc['um_per_px']) if kc.get('um_per_px', '').strip() else None
+    files = []
+    for pat in args.stage:
+        hits = sorted(glob.glob(pat))
+        files += hits if hits else [pat]
+    table = stage.read_stage_table(args.stage_table) if args.stage_table else None
+    out_root = _resolve(args.out or cfg['paths'].get('output_dir', 'output'), base)
+    out_dir = os.path.join(out_root, datetime.now().strftime('%Y%m%d_%H%M%S') + '_stage')
+    workers = args.workers or s['workers']
+    print(f"KeyMaster {VERSION} STAGE mode (stage as length reference, not traceable): "
+          f"{cfg['grating'].get('name', '').strip()}, nominal {s['period_x']:.3f} um")
+    t0 = time.time()
+    res = stage.run_stage(files, cfg, s, out_dir, T=args.temp, rot_deg=args.rot % 360,
+                          table=table, workers=workers, load_image=load_image, factor=factor,
+                          mpp_override=mpp_override)
+    axis = res['axis']
+    sm = stage.stage_settings(cfg)
+    notes = ["Stage mode: the Keyence XY stage readout is the length reference; replace with a "
+             "stepped micrometer measurement",
+             f"stage scale uncertainty {sm['scale_u_ppm']:.0f} ppm (k=1) is an allowance, not a "
+             f"calibration" if sm['scale_correction_ppm'] == 0 else
+             f"stage scale corrected by {sm['scale_correction_ppm']:+.0f} ppm",
+             f"offsets self-calibrated: stage vs Keyence pixel scale "
+             f"{res['stage_vs_keyence_scale_ppm']:+.0f} ppm"]
+    if args.temp is None:
+        notes.append("temperature not given; 20 +/- 2 C assumed")
+    model = next((r.get('model') for r in res['images'] if r.get('model')), 'VHX')
+    path, data = write_period_file(
+        out_dir, cfg, s, {axis: dict(period_um=res['period_20C_um'], u_ppm=res['u_k1_ppm'],
+                                     terms=res['budget_k1_ppm'])},
+        [res['axes_angle_deg']], method="Keyence stage-stepped (no micrometer)", traceable=False,
+        length_reference=f"Keyence {model} XY stage readout (uncalibrated)", notes=notes)
+    res.update(version=VERSION, mode='stage', run_time_s=time.time() - t0,
+               grating=cfg['grating'].get('name', '').strip(),
+               input_sha256={os.path.basename(f): file_hash(f) for f in files if os.path.exists(f)})
+    with open(os.path.join(out_dir, 'results.json'), 'w') as f:
+        json.dump(jsonable(res), f, indent=2)
+    L = res['period_20C_um']
+    print(f"\n  Period ({axis} axis) at {s['T_ref']:.0f} C: {L:.4f} um +/- {res['U_k2_um']:.4f} um "
+          f"(k=2) = {res['U_k2_ppm']:.0f} ppm   [stage reference, NOT traceable]")
+    print(f"    nominal {res['nominal_period_um']:.3f} um ({res['deviation_from_nominal_ppm']:+.0f} ppm);"
+          f" Keyence pixel scale alone gives {res['keyence_period_um']:.4f} um")
+    print(f"    {res['n_used']}/{res['n_stops']} stops over {res['span_mm']:.2f} mm, fit sigma "
+          f"{res['fit_sigma_um'] * 1000:.0f} nm, counting lattice {res['effective_lattice']}")
+    st = res['stage_to_image']
+    print(f"    stage -> image axes {st['axes']}, rotation {st['rotation_deg']:+.3f} deg; "
+          f"stage vs Keyence pixel scale {res['stage_vs_keyence_scale_ppm']:+.0f} ppm")
+    for p, v in res['per_pass'].items():
+        print(f"    pass {p} ({v['direction']}): {v['period_um']:.4f} um +/- "
+              f"{2 * v['se_um']:.4f} um ({v['n']} stops)")
+    if res['consistency']:
+        c = res['consistency']
+        print(f"    forward vs reverse: {c['difference_ppm']:+.0f} ppm, z = {c['z']:+.2f}")
+    if res['backlash_um'] is not None:
+        print(f"    backlash (reverse vs forward position along the travel): "
+              f"{res['backlash_um']:+.2f} um")
+    for r in res['repeats'][:6]:
+        print(f"    repeat {r['a']} / {r['b']}: {r['along_um']:+.2f} um along the travel"
+              f"{'' if r['same_pass'] else ' (different passes)'}")
+    for k, v in res['budget_k1_ppm'].items():
+        print(f"    {k}: {2 * v:.1f} ppm (k=2)")
+    flagged = [f"{r['file']}: {'; '.join(r['flags'])}" for r in res['images'] if r['flags']]
+    if flagged:
+        print("  Flags:\n    " + "\n    ".join(flagged[:10]))
+    print(f"\n  Period file: {path}")
+    return res, out_dir
+
+
 # ---------------------------------------------------------------- quick mode
 
 def quick(args):
@@ -886,11 +992,24 @@ def main(argv=None):
     ap.add_argument('--keyence', nargs='+', metavar='IMAGE',
                     help="Keyence-calibration mode (no micrometer, not traceable): IMAGES or "
                          "wildcards; um/px is read from each VHX TIFF")
+    ap.add_argument('--stage', nargs='+', metavar='IMAGE',
+                    help="stage mode (no micrometer, not traceable): a stepped run of IMAGES or "
+                         "wildcards; the stage XY readout in each VHX TIFF is the length reference")
+    ap.add_argument('--stage-table', help="stage mode: CSV with file, stage_x_um, stage_y_um "
+                                          "[, um_per_px, captured] (overrides the TIFF values)")
+    ap.add_argument('--grating-name', help="Keyence/stage mode: grating part ID (overrides config)")
+    ap.add_argument('--period', type=float, help="Keyence/stage mode: nominal period (um), both "
+                                                 "axes unless --period-y (overrides config)")
+    ap.add_argument('--period-y', type=float, help="Keyence/stage mode: nominal y period (um)")
+    ap.add_argument('--orders', choices=['odd', 'all', 'auto'],
+                    help="Keyence/stage mode: odd (odd orders only) or all (overrides config)")
     ap.add_argument('--scale-mm', type=float, help="quick mode: approximate scale reading (mm)")
     ap.add_argument('--rot', type=int, default=0,
-                    help="quick/Keyence mode: grating rotation (deg); 0/180 = grating x axis")
-    ap.add_argument('--temp', type=float, help="quick/Keyence mode: grating temperature (C)")
+                    help="quick/Keyence/stage mode: grating rotation (deg); 0/180 = grating x axis")
+    ap.add_argument('--temp', type=float, help="quick/Keyence/stage mode: grating temperature (C)")
     args = ap.parse_args(argv)
+    if args.stage:
+        return stage_mode(args)
     if args.keyence:
         return keyence_mode(args)
     if args.quick:

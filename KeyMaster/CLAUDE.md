@@ -207,4 +207,19 @@ Findings from real Keyence VHX-X1 images (no micrometer yet):
 
 When the micrometer arrives: image it at ×100 to confirm the tick layout and fix `scales.py`/`config.ini`; load its certificate; run the stepped measurement of the MS-460-2-N-A (x, then y at 90°), then the MS-500 the same way; replace both period files with `traceable: true` versions.
 
+## 13. Stage mode (2026-12-01)
+
+Added because the micrometer is on backorder and the POC1 DOE (Holo/Or MS-1148-1-N-S, 5 × 9 spots, all orders, 0.66° at 1310 nm, Λ ≈ 113.73 µm) needs measuring. `--stage IMAGES` (code in `stage.py`) uses the VHX XY stage readout (entries 1555/1556, 1 µm resolution) as the length reference instead of certified ticks:
+- per image: lattice fit with one template per run; the lattice point nearest the image centre; its offset from the centre uses the Keyence µm/px.
+- stage → image axes (signed permutation) chosen by which makes the period counts whole; the small stage/camera rotation by matching the stepped a1 direction to the image lattice direction (on a straight traverse residuals cannot see it, and |a1| barely depends on it).
+- passes from capture order (a travel reversal starts a pass); global stop-to-stop counting along the travel; vector LS F = F0_pass + n1 a1 (+ n2 a2) with the period = |a1|, so no angle correction.
+- offsets rescaled by stepped / in-image period, which removes the Keyence calibration (validated: 1600 ppm Keyence error removed).
+- reverse − forward intercepts give the backlash; repeat positions give repeatability/closure.
+- budget: statistical, stage scale (`[stage_mode] scale_u_ppm`, an allowance until calibrated; apply a measured `scale_correction_ppm`), offset-scale correction, stage/camera rotation, temperature.
+- `--grating-name`, `--period`, `--period-y`, `--orders` override `[grating]` in Keyence and stage modes; `--stage-table` CSV can supply positions/µm/px for files without VHX metadata.
+- `validate.py` has two stage scenarios (all-orders 113.73 µm with flipped x axis, 0.3° rotation, 3 µm backlash; odd-orders 242.12 µm with swapped axes, −0.5°, −300 ppm stage error); both pass.
+- First real run, MS-1148-1-N-S Sample 1 (`samples/HoloOR_MS-1148-1-N_Sample1`, 23 images per axis, 2 mm steps over 22 mm, ×100; y with the DOE turned 90° and stepped along stage X again): x 113.7096 µm, y 113.7062 µm, ±1000 ppm (k = 2) from the 500 ppm stage-scale allowance; statistical 10 ppm (x) and 23 ppm (y) at k = 2; backlash 1.0–1.2 µm; stage reads 0.24% short of the Keyence pixel scale; smooth ±0.4 µm stage nonlinearity common to both passes. Combined period file `output/20261201_MS-1148-1-N-S_Sample1_xy_stage`. Posted to FSO-177 on 2026-12-01.
+- The DOE has alignment crosses on both axes (same lithography as the grating, on the lattice axes to < 0.0005°), 209.314 (x) and 209.325 (y) periods apart. With Holo/Or's design spacing they would give the period independently of the stage; Holo/Or has not supplied it.
+- To do: calibrate the stage scale against the micrometer (one stepped run over its ticks), set `scale_correction_ppm`, and reprocess these runs; step the MS-460 the same way for the ratio ArgusEye needs.
+
 Open items: confirm the real tick layouts (hierarchy, line width, numbering, Edmund square outlines → `exclude_mm`) on Keyence images of each scale; load the real certificates (and check that the Edmund NIST certificate covers the axis used); confirm the soda-lime CTE; first real-data checks per §7.2–7.3.
