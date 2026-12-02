@@ -23,6 +23,7 @@ RAW_PIXEL_FORMATS = {
     'mono10p': (10, 10, True),
     'mono12': (16, 12, False),
     'mono12p': (12, 12, True),
+    'mono12packed': (12, 12, True),     # GigE Vision legacy packing; see _unpack_mono12packed
     'mono16': (16, 16, False),
     'mono24': (24, 24, False),
     'mono32': (32, 32, False),
@@ -73,6 +74,19 @@ def _unpack_lsb(raw_bytes, bits, count):
     """Unpacks GenICam 'p' formats: pixels stored back to back, least significant bit first."""
     bitstream = np.unpackbits(raw_bytes, bitorder='little')[:count * bits]
     return bitstream.reshape(count, bits).astype(np.uint32) @ (1 << np.arange(bits, dtype=np.uint32))
+
+
+def _unpack_mono12packed(raw_bytes, count):
+    """
+    GigE Vision Mono12Packed: two pixels in three bytes, byte 0 = pixel 0 bits 11-4, byte 2 =
+    pixel 1 bits 11-4, byte 1 = pixel 0 bits 3-0 (low nibble) and pixel 1 bits 3-0 (high nibble).
+    Not the same as PFNC Mono12p, which is plain LSB-first packing.
+    """
+    b = raw_bytes[:count * 3 // 2].reshape(-1, 3).astype(np.uint32)
+    out = np.empty(count, np.uint32)
+    out[0::2] = (b[:, 0] << 4) | (b[:, 1] & 0x0F)
+    out[1::2] = (b[:, 2] << 4) | (b[:, 1] >> 4)
+    return out
 
 
 def read_raw(path, fmt):
@@ -128,7 +142,9 @@ def read_raw(path, fmt):
         raise ValueError(f"{path}: {raw.size} bytes is not a whole number of {fmt.width} x "
                          f"{fmt.height} {name} frames ({frame_bytes} bytes each)")
     n_frames = raw.size // frame_bytes
-    if packed:
+    if name == 'mono12packed':
+        data = _unpack_mono12packed(raw, pixels * n_frames)
+    elif packed:
         data = _unpack_lsb(raw, stored, pixels * n_frames)
     elif stored == 24:
         b = raw.reshape(-1, 3).astype(np.uint32)

@@ -150,6 +150,7 @@ def _detection_args(det):
 ROT_RE = re.compile(r'rot[-_ ]?(\d+(?:\.\d+)?)|(?<![\d.])(\d+(?:\.\d+)?)[-_ ]?deg', re.I)
 SEQ_RE = re.compile(r'seq[-_ ]?(\d+)', re.I)
 ROTATION_MISMATCH_DEG = 5.0    # a fitted rotation this far from the nominal is reported
+SAMPLE_RMS_WARN_RATIO = 1.5   # sample fit rms this many times the reference's: pattern not on the reference plane
 
 
 def rotation_sets(args):
@@ -350,7 +351,12 @@ def analyse(ref_sets, sample_frame, config, fixed=None):
         reference_leave_one_out_rms_px=ref_fit.loo_rms,
         centroid_method_rms_diff_px=dict(reference=_method_diff(ref_pat), sample=_method_diff(smp_pat)),
         zero_order=zero,
+        sample_to_reference_rms_ratio=_rms(smp_fit.residuals) / _rms(ref_fit.residuals),
     )
+    # The lens distortion depends on where the pattern sits along the beam (about 200 ppm per mm):
+    # a sample whose pattern is not on the reference's plane (e.g. mounted backwards) fits the
+    # reference camera clearly worse and its result is biased
+    diagnostics['position_warning'] = diagnostics['sample_to_reference_rms_ratio'] > SAMPLE_RMS_WARN_RATIO
 
     return dict(wavelength_nm=wavelength_nm, reference_source=ref_info['source'],
                 reference_info=ref_info,
@@ -462,6 +468,10 @@ def print_summary(r, ref_name, smp_name, ref_frames, smp_frame):
                   "small enough to decide it)")
     else:
         print("  no spec set for this sample: pass/fail not evaluated")
+    if r['diagnostics']['position_warning']:
+        print(f"  *** WARNING: the sample fits {r['diagnostics']['sample_to_reference_rms_ratio']:.1f}x worse "
+              "than the reference. Check that its pattern faces the same way as the reference's and that "
+              "it sits in the same holder position, then re-shoot. Do not use this result. ***")
 
     clipped_outer = any(not s.used and abs(s.m) == ax['X']['outer_order'] for s in sp.spots) or \
         any(abs(m) == ax['X']['outer_order'] for m, _ in sp.missing)
@@ -808,6 +818,9 @@ def main():
     parser.add_argument('--calibration-file',
                         help="camera_calibration.json whose principal point and distortion are held fixed "
                              "(overrides [camera] calibration_file; 'none' to ignore it)")
+    parser.add_argument('--sample-name',
+                        help="name of the part under test for the report and output folder "
+                             "(overrides [sample] name)")
     parser.add_argument('--shift-mm', type=float,
                         help="with --align: how far the reference grating was moved along the beam since the "
                              "previous --align run, mm (positive = toward the lens); gives the camera's "
@@ -865,7 +878,7 @@ def main():
         ref_sets = [dict(frame=sources.load_frame(ref_files, ref_dark or None, raw_format),
                          label='reference', nominal_deg=0.0)]
     smp_frame = sources.load_frame(smp_files, smp_dark or None, raw_format)
-    names = (ref_name, config['sample'].get('name', 'sample'))
+    names = (ref_name, args.sample_name or config['sample'].get('name', 'sample'))
     ref_frames = [rs['frame'] for rs in ref_sets]
 
     r = analyse(ref_sets, smp_frame, config, fixed)
