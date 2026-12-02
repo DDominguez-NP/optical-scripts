@@ -115,10 +115,10 @@ The reference stays in its roll mount. Swap the whole holder on the kinematic ba
 
 ## 7. Loading a DUT
 
-1. Find the patterned side of the DUT:
+1. Find the grating side of the DUT:
    - hold it under the room light at a glancing angle;
-   - the patterned side looks faintly hazy or rainbow-tinted, and the plain side reflects cleanly.
-2. Put the DUT in the DUT holder with the **patterned side facing the `[TBD: LASER or CAMERA]`**. This must be the same way the reference's pattern faces.
+   - the grating side looks faintly hazy or rainbow-tinted, and the plain side reflects cleanly.
+2. Put the DUT in the DUT holder with the **grating side facing the camera**. The reference's grating side also faces the camera.
 3. Seat the DUT flat against the holder's seat. Tighten the retaining ring finger-tight only.
 4. Seat the DUT holder on the kinematic base. Press it down onto all three contact points.
 5. Close the box. On the live image, check that:
@@ -247,9 +247,9 @@ If the output shows `*** INTERIM RESULT ***`, write "interim" next to the result
 
 | Symptom | Action |
 |---|---|
-| `*** WARNING: the sample fits …x worse than the reference` | The DUT is probably backwards or not seated. Check its pattern side (section 7, step 2), re-seat it and shoot the set again. |
+| `*** WARNING: the sample fits …x worse than the reference` | The DUT is probably backwards or not seated. Check that its grating side faces the camera (section 7, step 2), re-seat it and shoot the set again. |
 | A spot `excluded (saturated)`, or brightest peak above 80 % | Lower the exposure by about 15 %, then shoot the set again. |
-| Sample `missing` spots | The pattern is partly off the sensor or the DUT is rotated. Re-seat it with the rows level and shoot again. |
+| Sample `missing` spots | The spots are partly off the sensor or the DUT is rotated. Re-seat it with the rows level and shoot again. |
 | Sample rotation more than 1° from the reference's | Re-seat the DUT with the 9-spot rows level and shoot again. |
 | Reference `spots used` below 48/48 | Check the roll dial reads 254°. Re-seat the reference holder and shoot again. |
 | Reference `fit rms` above 0.10 px | Re-seat the reference and shoot again. If it is still above 0.10 px, do section 13, then section 14. |
@@ -334,5 +334,5 @@ Do this after section 13 whenever:
 1. Stop NuView logging. Save the CSV into the session folder.
 2. Check the wavelength range (section 10).
 3. Put the reference holder back on the kinematic base, dial at 254°.
-4. Store the DUTs in their cases, patterned side up, labelled.
+4. Store the DUTs in their cases, grating side up, labelled.
 5. Close the box. Leave the lens tube, camera and rail untouched.

@@ -470,7 +470,7 @@ def print_summary(r, ref_name, smp_name, ref_frames, smp_frame):
         print("  no spec set for this sample: pass/fail not evaluated")
     if r['diagnostics']['position_warning']:
         print(f"  *** WARNING: the sample fits {r['diagnostics']['sample_to_reference_rms_ratio']:.1f}x worse "
-              "than the reference. Check that its pattern faces the same way as the reference's and that "
+              "than the reference. Check that its grating side faces the same way as the reference's and that "
               "it sits in the same holder position, then re-shoot. Do not use this result. ***")
 
     clipped_outer = any(not s.used and abs(s.m) == ax['X']['outer_order'] for s in sp.spots) or \
