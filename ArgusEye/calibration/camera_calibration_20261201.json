@@ -1,0 +1,203 @@
+{
+  "created": "2026-12-01T18:11:36",
+  "reference": "MS-460",
+  "reference_source": "KeyMaster period 243.900 x 243.899 um, Keyence VHX-X1 XY stage readout (uncalibrated)",
+  "images": [
+    {
+      "label": "Rot344",
+      "nominal_deg": 344.0,
+      "files": [
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_344deg_261201_174652_image_539.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_344deg_261201_174652_image_540.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_344deg_261201_174653_image_541.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_344deg_261201_174654_image_542.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_344deg_261201_174654_image_543.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_344deg_261201_174655_image_544.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_344deg_261201_174655_image_545.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_344deg_261201_174656_image_546.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_344deg_261201_174656_image_547.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_344deg_261201_174657_image_548.raw"
+      ]
+    },
+    {
+      "label": "Rot29",
+      "nominal_deg": 29.0,
+      "files": [
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_29deg_261201_174513_image_528.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_29deg_261201_174514_image_529.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_29deg_261201_174515_image_530.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_29deg_261201_174516_image_531.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_29deg_261201_174517_image_532.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_29deg_261201_174517_image_533.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_29deg_261201_174518_image_534.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_29deg_261201_174519_image_535.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_29deg_261201_174519_image_536.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_29deg_261201_174520_image_537.raw"
+      ]
+    },
+    {
+      "label": "Rot74",
+      "nominal_deg": 74.0,
+      "files": [
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_74deg_261201_174334_image_517.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_74deg_261201_174335_image_518.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_74deg_261201_174336_image_519.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_74deg_261201_174336_image_520.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_74deg_261201_174337_image_521.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_74deg_261201_174338_image_522.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_74deg_261201_174339_image_523.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_74deg_261201_174339_image_524.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_74deg_261201_174340_image_525.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_74deg_261201_174341_image_526.raw"
+      ]
+    },
+    {
+      "label": "Rot119",
+      "nominal_deg": 119.0,
+      "files": [
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_119deg_261201_175336_image_594.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_119deg_261201_175337_image_595.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_119deg_261201_175337_image_596.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_119deg_261201_175338_image_597.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_119deg_261201_175338_image_598.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_119deg_261201_175339_image_599.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_119deg_261201_175340_image_600.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_119deg_261201_175340_image_601.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_119deg_261201_175341_image_602.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_119deg_261201_175342_image_603.raw"
+      ]
+    },
+    {
+      "label": "Rot164",
+      "nominal_deg": 164.0,
+      "files": [
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_164deg_261201_175224_image_583.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_164deg_261201_175225_image_584.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_164deg_261201_175225_image_585.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_164deg_261201_175226_image_586.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_164deg_261201_175226_image_587.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_164deg_261201_175227_image_588.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_164deg_261201_175228_image_589.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_164deg_261201_175228_image_590.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_164deg_261201_175229_image_591.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_164deg_261201_175229_image_592.raw"
+      ]
+    },
+    {
+      "label": "Rot209",
+      "nominal_deg": 209.0,
+      "files": [
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_209deg_261201_175054_image_572.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_209deg_261201_175054_image_573.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_209deg_261201_175055_image_574.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_209deg_261201_175056_image_575.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_209deg_261201_175057_image_576.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_209deg_261201_175057_image_577.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_209deg_261201_175058_image_578.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_209deg_261201_175059_image_579.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_209deg_261201_175059_image_580.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_209deg_261201_175100_image_581.raw"
+      ]
+    },
+    {
+      "label": "Rot254",
+      "nominal_deg": 254.0,
+      "files": [
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_254deg_261201_174940_image_561.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_254deg_261201_174940_image_562.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_254deg_261201_174941_image_563.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_254deg_261201_174942_image_564.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_254deg_261201_174943_image_565.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_254deg_261201_174943_image_566.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_254deg_261201_174944_image_567.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_254deg_261201_174945_image_568.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_254deg_261201_174945_image_569.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_254deg_261201_174946_image_570.raw"
+      ]
+    },
+    {
+      "label": "Rot299",
+      "nominal_deg": 299.0,
+      "files": [
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_299deg_261201_174819_image_550.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_299deg_261201_174820_image_551.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_299deg_261201_174821_image_552.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_299deg_261201_174822_image_553.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_299deg_261201_174822_image_554.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_299deg_261201_174823_image_555.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_299deg_261201_174824_image_556.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_299deg_261201_174825_image_557.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_299deg_261201_174825_image_558.raw",
+        "C:\\Users\\daniel\\optical-scripts\\ArgusEye\\Images\\MS-460-Ref-120126-1756-RotationCalibration\\MS-460-Ref_185mm_299deg_261201_174826_image_559.raw"
+      ]
+    }
+  ],
+  "rms_px": 0.07688676849010381,
+  "held_out_rms_px": 0.0776474208863172,
+  "note": "principal point and distortion for [camera] calibration_file; F is refitted every session",
+  "T_SCALE": 0.04,
+  "distortion_terms": "k1 p1 p2",
+  "F_px": 11984.675698827188,
+  "principal_point_px": [
+    588.4105735909541,
+    434.78031328652986
+  ],
+  "k_fitted": [
+    -0.010000309172489681
+  ],
+  "p_fitted": [
+    -0.0009894564093701802,
+    -0.0011811720700698482
+  ],
+  "k_opencv": [
+    -6.25019323280605
+  ],
+  "p_opencv": [
+    -0.024736410234254505,
+    -0.029529301751746204
+  ],
+  "covariance_names": [
+    "ppx",
+    "ppy",
+    "k1",
+    "p1",
+    "p2"
+  ],
+  "covariance": [
+    [
+      1.8076719440311277,
+      -0.07217417332017259,
+      -2.0708432885682884e-06,
+      1.5524025974588493e-06,
+      -3.595466622926221e-05
+    ],
+    [
+      -0.07444761171882638,
+      1.8134127007713075,
+      3.1632691978182332e-06,
+      -3.7649539749138896e-05,
+      1.6861461580328824e-06
+    ],
+    [
+      -2.070963855810446e-06,
+      3.139302379406169e-06,
+      6.117354122107328e-10,
+      -1.011259080060163e-10,
+      -4.034206337113988e-11
+    ],
+    [
+      1.599468970062426e-06,
+      -3.7648717436289924e-05,
+      -1.0162204302591067e-10,
+      8.279515923130702e-10,
+      -3.053194119989802e-11
+    ],
+    [
+      -3.5955272932656575e-05,
+      1.6429418918837906e-06,
+      -4.033795870191342e-11,
+      -2.963771457010471e-11,
+      7.593520478402819e-10
+    ]
+  ]
+}
