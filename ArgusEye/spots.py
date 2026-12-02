@@ -3,8 +3,10 @@
 #   1. Estimate the noise, replace isolated hot pixels, and map the slowly varying background.
 #   2. Detect spots: smooth, threshold at background + k*sigma, label connected blobs.
 #   3. Index the blobs to the expected nx x ny grid of diffraction orders. Lattice vectors come
-#      from nearest-neighbour displacements, so camera roll does not matter; the grid window is
-#      the nx x ny block with the most light, which rejects faint higher orders and ghosts.
+#      from nearest-neighbour displacements, so neither camera roll nor grating rotation matters;
+#      the grid window is the nx x ny block with the most light, which rejects faint higher orders
+#      and ghosts. A pattern and its 180-degree rotation look the same: flip_labels() relabels
+#      (m, n) -> (-m, -n) when the rotation is known from elsewhere.
 #   4. Refine every spot with a windowed (Gaussian-weighted) centroid on a local plane-fit
 #      background, and with a 2D Gaussian fit as a cross-check. Spots that are saturated or cut
 #      by the sensor edge are flagged and kept out of the fits.
@@ -21,6 +23,12 @@ BACKGROUND_BLOCK_PX = 64
 DETECT_SMOOTH_PX = 2.0
 FRACTIONAL_INDEX_LIMIT = 0.25      # max distance from a lattice node, in lattice units
 WINDOW_FLUX_TIE = 0.98             # grid windows within 2% of the brightest count as tied
+CENTER_HINT_FLUX = 0.75            # with a centre hint, windows with this much of the most light compete
+BRIGHT_SPOT_FRACTION = 0.3         # nodes below this fraction of a typical pattern spot are faint higher orders
+EXTENDED_BLOB_FACTOR = 4.0         # candidates this many times the median spot radius are stray light, not spots
+LATTICE_ANGLE_TOL_DEG = 10.0       # neighbour vectors this close in direction belong together
+LATTICE_LENGTH_TOL = 0.1           # ... and this close in length (relative)
+LATTICE_MIN_ANGLE_DEG = 25.0       # the second lattice vector is at least this far from the first
 APERTURE_SIGMAS = 4.0              # centroid aperture radius in spot sigmas
 CENTROID_TOL_PX = 1e-5
 CENTROID_MAX_ITER = 100
@@ -42,6 +50,7 @@ class Spot:
     peak: float = np.nan       # background-subtracted peak, counts
     flux: float = np.nan       # background-subtracted sum in the aperture, counts
     snr: float = np.nan        # peak / pixel noise
+    raw_peak: float = np.nan   # highest raw count in the aperture in any frame, before dark subtraction
     saturated: bool = False
     clipped: bool = False
     used: bool = True
@@ -168,36 +177,75 @@ def detect_candidates(resid, noise, threshold_sigma, min_area):
     return com[keep][:, ::-1], flux[keep], np.sqrt(np.clip(radius2[keep] / 2, 0, None))
 
 
+def _cluster_mode(vecs):
+    """Median of the largest group of vectors sharing a direction (either sign) and length."""
+    unit = vecs / np.hypot(*vecs.T)[:, None]
+    length = np.hypot(*vecs.T)
+    best = None
+    for s, ls in zip(unit, length):
+        member = (np.abs(unit @ s) > np.cos(np.radians(LATTICE_ANGLE_TOL_DEG))) & \
+                 (np.abs(length - ls) < LATTICE_LENGTH_TOL * ls)
+        if best is None or member.sum() > best.sum():
+            best, seed = member, s
+    v = vecs[best] * np.sign(vecs[best] @ seed)[:, None]
+    return np.median(v, axis=0)
+
+
 def _lattice_vectors(pts):
-    """Shortest near-horizontal and near-vertical neighbour vectors, medianed over all points."""
+    """
+    The two shortest independent neighbour vectors of the spot lattice, at any grid rotation.
+    a1 is the more horizontal one, pointing right; a2 points 90 deg from a1 in the image's own
+    sense (x towards y), so an unrotated grid has a1 ~ +x and a2 ~ +y. Which of them is the grid's
+    nx direction is decided later, by the spot window that holds the most light.
+    """
     k = min(9, len(pts))
     _, nbr = cKDTree(pts).query(pts, k=k)
-    horiz, vert = [], []
+    nearest = np.array([pts[idx[1]] - p for p, idx in zip(pts, nbr)])
+    v1 = _cluster_mode(nearest)
+    u1 = v1 / np.hypot(*v1)
+    second = []
     for p, idx in zip(pts, nbr):
         v = pts[idx[1:]] - p
-        h = v[np.abs(v[:, 0]) > np.abs(v[:, 1])]
-        u = v[np.abs(v[:, 0]) <= np.abs(v[:, 1])]
-        if len(h):
-            h = h * np.sign(h[:, :1])
-            horiz.append(h[np.argmin(np.hypot(*h.T))])
-        if len(u):
-            u = u * np.sign(u[:, 1:])
-            vert.append(u[np.argmin(np.hypot(*u.T))])
-    if not horiz or not vert:
+        off_axis = np.abs(v @ u1) / np.hypot(*v.T) < np.cos(np.radians(LATTICE_MIN_ANGLE_DEG))
+        if off_axis.any():
+            v = v[off_axis]
+            second.append(v[np.argmin(np.hypot(*v.T))])
+    if not second:
         raise RuntimeError("Could not find a 2D lattice of spots")
-    return np.median(horiz, axis=0), np.median(vert, axis=0)
+    v2 = _cluster_mode(np.array(second))
+    a1, a2 = (v1, v2) if abs(u1[0]) >= abs(v2[0]) / np.hypot(*v2) else (v2, v1)
+    a1 = a1 if a1[0] > 0 or (a1[0] == 0 and a1[1] > 0) else -a1
+    a2 = a2 if a1[0] * a2[1] - a1[1] * a2[0] > 0 else -a2
+    return a1, a2
 
 
-def index_grid(pts, flux, nx, ny, shape):
+def index_grid(pts, flux, nx, ny, shape, center_hint=None):
     """
     Assigns each candidate a lattice node and picks the nx x ny block of nodes holding the most
     light. Returns {(i, j): candidate index}, the lattice vectors and the grid centre.
+
+    Both ways of laying the nx x ny block on the lattice are tried (nx along a1, or along a2), so
+    a grid rotated by 90 deg or 45 deg indexes correctly. With center_hint (where the zero order is
+    expected, px), the block is the one centred nearest the hint among those holding at least
+    CENTER_HINT_FLUX of the most light: a rotated pattern that loses an outer row off the sensor
+    then cannot slide one order along onto faint higher orders.
     """
     order = np.argsort(flux)[::-1]
     bright = pts[order[:max(nx * ny, 4)]]
     a1, a2 = _lattice_vectors(bright)
-    origin = pts[order[0]]
+    candidates = [_index_with(pts, flux, nx, ny, shape, a1, a2, pts[order[0]], center_hint)]
+    if nx != ny:
+        candidates.append(_index_with(pts, flux, nx, ny, shape, a2, -a1, pts[order[0]], center_hint))
+    # More light wins; within the tie margin, the unswapped (more horizontal) assignment is kept
+    best = candidates[0]
+    for c in candidates[1:]:
+        if c[0] > best[0] / WINDOW_FLUX_TIE:
+            best = c
+    return best[1:]
 
+
+def _index_with(pts, flux, nx, ny, shape, a1, a2, origin, center_hint):
+    """index_grid for one assignment of the lattice vectors; also returns the block's light."""
     for _ in range(2):
         basis = np.column_stack([a1, a2])
         lat = np.linalg.solve(basis, (pts - origin).T).T
@@ -219,6 +267,8 @@ def index_grid(pts, flux, nx, ny, shape):
 
     keys = np.array(list(nodes))
     node_flux = np.array([flux[c] for c in nodes.values()])
+    # Spots of the pattern vs faint higher orders outside it (a few % of a pattern spot)
+    bright = node_flux >= BRIGHT_SPOT_FRACTION * np.median(np.sort(node_flux)[::-1][:nx * ny])
     image_center = np.array([shape[1] - 1, shape[0] - 1]) / 2
     windows = []
     for i0 in range(keys[:, 0].min() - nx + 1, keys[:, 0].max() + 1):
@@ -226,18 +276,29 @@ def index_grid(pts, flux, nx, ny, shape):
             inside = ((keys[:, 0] >= i0) & (keys[:, 0] < i0 + nx)
                       & (keys[:, 1] >= j0) & (keys[:, 1] < j0 + ny))
             mid = origin + (i0 + (nx - 1) / 2) * a1 + (j0 + (ny - 1) / 2) * a2
-            windows.append((node_flux[inside].sum(), np.hypot(*(mid - image_center)), i0, j0, mid))
-    # Most light wins; when whole rows/columns are off the sensor, several windows tie and the
-    # one centred nearest the middle of the image is taken
-    brightest = max(w[0] for w in windows)
-    _, _, i0, j0, center = min((w for w in windows if w[0] >= WINDOW_FLUX_TIE * brightest),
-                               key=lambda w: w[1])
+            # Score: pattern spots in the window, less any faint spot it takes in. When a row is
+            # off the sensor, the window slid one order onto the faint orders would otherwise
+            # hold more light than the true one
+            score = int((inside & bright).sum()) - int((inside & ~bright).sum())
+            windows.append((score, node_flux[inside].sum(), np.hypot(*(mid - image_center)),
+                            i0, j0, mid))
+    best_score = max(w[0] for w in windows)
+    if center_hint is None:
+        # Best score, then most light; windows tied on both (whole rows/columns off the sensor)
+        # go to the one centred nearest the middle of the image
+        top = [w for w in windows if w[0] == best_score]
+        brightest = max(w[1] for w in top)
+        pool = [w for w in top if w[1] >= WINDOW_FLUX_TIE * brightest]
+        _, flux_in, _, i0, j0, center = min(pool, key=lambda w: w[2])
+    else:
+        pool = [w for w in windows if w[0] >= CENTER_HINT_FLUX * best_score]
+        _, flux_in, _, i0, j0, center = min(pool, key=lambda w: np.hypot(*(w[5] - center_hint)))
 
     grid = {}
     for (ki, kj), c in nodes.items():
         if i0 <= ki < i0 + nx and j0 <= kj < j0 + ny:
             grid[(ki - i0, kj - j0)] = c
-    return grid, a1, a2, center
+    return flux_in, grid, a1, a2, center
 
 
 # --- Centroiding ----------------------------------------------------------------------------
@@ -336,8 +397,9 @@ def measure_point(img, x0, y0, s, noise, pitch):
 
 # --- Top level ------------------------------------------------------------------------------
 
-def measure_pattern(frame, nx, ny, threshold_sigma=8.0, min_area=20, saturation_fraction=0.98):
-    """Finds, indexes and centroids the nx x ny spot grid in a Frame."""
+def measure_pattern(frame, nx, ny, threshold_sigma=8.0, min_area=20, saturation_fraction=0.98,
+                    center_hint=None):
+    """Finds, indexes and centroids the nx x ny spot grid in a Frame (center_hint: see index_grid)."""
     raw = frame.image
     noise = estimate_noise(raw)
     img, hot = clean_hot_pixels(raw, noise)
@@ -345,9 +407,14 @@ def measure_pattern(frame, nx, ny, threshold_sigma=8.0, min_area=20, saturation_
     resid = img - bg
 
     pts, flux, radius = detect_candidates(resid, noise, threshold_sigma, min_area)
+    # Stray light (glints, a light leak) shows up as blobs far larger than the spots; their summed
+    # light can outweigh a spot's and would seed the lattice search at a point off the grid
+    extended = radius > EXTENDED_BLOB_FACTOR * np.median(radius) if len(radius) else radius > 0
+    pts, flux, radius = pts[~extended], flux[~extended], radius[~extended]
+    n_extended = int(extended.sum())
     if len(pts) < 3:
         raise RuntimeError(f"Only {len(pts)} spots detected; check exposure and threshold")
-    grid, a1, a2, center = index_grid(pts, flux, nx, ny, img.shape)
+    grid, a1, a2, center = index_grid(pts, flux, nx, ny, img.shape, center_hint)
 
     # Typical spot size from the indexed blobs
     in_grid = np.array(list(grid.values()))
@@ -366,8 +433,11 @@ def measure_pattern(frame, nx, ny, threshold_sigma=8.0, min_area=20, saturation_
         if not spot.clipped and np.isfinite(spot.x):
             spot.x_gauss, spot.y_gauss, spot.sigma_px = gaussian_fit(resid, spot.x, spot.y,
                                                                      spot_sigma, pitch)
-        patch, _, _ = _patch(raw, x0, y0, aperture_radii(spot_sigma, pitch)[0])
-        spot.saturated = bool(patch.max() >= sat_level)
+        # Saturation is a property of the raw counts: judge it before dark subtraction and averaging
+        sat_src = frame.raw_peak if frame.raw_peak is not None else raw
+        patch, _, _ = _patch(sat_src, x0, y0, aperture_radii(spot_sigma, pitch)[0])
+        spot.raw_peak = float(patch.max())
+        spot.saturated = bool(spot.raw_peak >= sat_level)
 
         if spot.saturated:
             spot.used, spot.note = False, 'saturated'
@@ -376,6 +446,14 @@ def measure_pattern(frame, nx, ny, threshold_sigma=8.0, min_area=20, saturation_
         elif not np.isfinite(spot.x):
             spot.used, spot.note = False, 'centroid failed'
         spots.append(spot)
+
+    # A pattern spot mostly off the sensor leaves a faint sliver whose centroid is meaningless
+    fluxes = [s.flux for s in spots if s.used and np.isfinite(s.flux)]
+    if fluxes:
+        faint_below = BRIGHT_SPOT_FRACTION * np.median(fluxes)
+        for s in spots:
+            if s.used and not s.flux >= faint_below:
+                s.used, s.note = False, 'too faint (mostly off the sensor?)'
 
     # Use the Gaussian-fit size for the reported spot sigma when available
     sigmas = [s.sigma_px for s in spots if s.used and np.isfinite(s.sigma_px)]
@@ -386,6 +464,17 @@ def measure_pattern(frame, nx, ny, threshold_sigma=8.0, min_area=20, saturation_
                       a1=a1, a2=a2, center=center, hot_pixels=hot, n_candidates=len(pts),
                       image=img, resid=resid)
     pattern.missing = [(xs[i], ys[j]) for j in range(ny) for i in range(nx) if (i, j) not in grid]
+    if n_extended:
+        pattern.notes.append(f"{n_extended} extended blob(s) ignored (stray light?)")
     if pattern.missing:
         pattern.notes.append(f"{len(pattern.missing)} spots not found (off the sensor or too faint)")
+    return pattern
+
+
+def flip_labels(pattern):
+    """Relabels a pattern as rotated by 180 deg: (m, n) -> (-m, -n), lattice vectors negated."""
+    for s in pattern.spots:
+        s.i, s.j, s.m, s.n = pattern.nx - 1 - s.i, pattern.ny - 1 - s.j, -s.m, -s.n
+    pattern.a1, pattern.a2 = -pattern.a1, -pattern.a2
+    pattern.missing = [(-m, -n) for m, n in pattern.missing]
     return pattern

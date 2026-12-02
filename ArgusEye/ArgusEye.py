@@ -11,6 +11,12 @@
 #      spots, the full angle between the outermost spots, and their uncertainties.
 #   5. Writes results.json, per-spot CSVs and plots to a time-stamped output folder.
 #
+# Reference at several rotations (--ref-rotations): the reference grating shot at several angles
+# about the beam (file names carry 'Rot<deg>', e.g. MS460-Rot045-Seq1-...raw, darks 'Dark'), fitted
+# together with one shared camera. Without --sample this calibrates only and writes
+# camera_calibration.json; [camera] calibration_file then holds its principal point and
+# distortion fixed when a later session has only a single reference image.
+#
 # Spots cut by the sensor edge or saturated are kept out of the fits. Angles are reported at the
 # wavelength in config.ini; the camera scale cancels, so the laser's actual wavelength does not
 # enter as long as both images were taken with the same laser.
@@ -19,6 +25,7 @@
 # overridden on the command line (python ArgusEye.py --help).
 
 import os
+import re
 import sys
 import csv
 import glob
@@ -140,22 +147,141 @@ def _detection_args(det):
                 saturation_fraction=det.getfloat('saturation_fraction', 0.98))
 
 
-def analyse(ref_frame, sample_frame, config):
-    cam, det = config['camera'], config['detection']
-    ref_cfg, smp_cfg = config['reference'], config['sample']
-    wavelength_nm = config['wavelength'].getfloat('wavelength_nm')
+ROT_RE = re.compile(r'rot[-_ ]?(\d+(?:\.\d+)?)|(?<![\d.])(\d+(?:\.\d+)?)[-_ ]?deg', re.I)
+SEQ_RE = re.compile(r'seq[-_ ]?(\d+)', re.I)
+ROTATION_MISMATCH_DEG = 5.0    # a fitted rotation this far from the nominal is reported
+
+
+def rotation_sets(args):
+    """
+    Groups reference images by their nominal rotation from the file names ('Rot045' or '45deg';
+    the mount's dial reading works, only the differences matter),
+    and by sequence ('Seq2') when the same rotation was shot more than once. Files with 'dark' in
+    the name are the dark frames of their group; a group without one borrows a dark of the same
+    rotation. args: folders, files or wildcard patterns; in a folder, files without a rotation in
+    the name are skipped.
+    """
+    files = []
+    for a in args:
+        a = _resolve(a)
+        if os.path.isdir(a):
+            files += sorted(os.path.join(a, f) for f in os.listdir(a)
+                            if f.lower().endswith(sources.IMAGE_EXTENSIONS) and ROT_RE.search(f))
+        else:
+            files += _split_paths(a)
+    groups = {}
+    for p in files:
+        name = os.path.basename(p)
+        m = ROT_RE.search(name)
+        if not m:
+            raise ValueError(f"{name}: no rotation in the file name (expected e.g. 'Rot045' or '45deg')")
+        seq = SEQ_RE.search(name)
+        key = (float(m.group(1) or m.group(2)), int(seq.group(1)) if seq else 0)
+        g = groups.setdefault(key, dict(images=[], darks=[]))
+        g['darks' if 'dark' in name.lower() else 'images'].append(p)
+    sets = []
+    for (rot, seq), g in sorted(groups.items()):
+        if not g['images']:
+            continue
+        darks = g['darks'] or [d for (r, _), h in sorted(groups.items()) if r == rot for d in h['darks']][:1]
+        sets.append(dict(label=f"Rot{rot:g}" + (f"-Seq{seq}" if seq else ''), nominal_deg=rot,
+                         images=g['images'], darks=darks))
+    if not sets:
+        raise ValueError("no reference images found for --ref-rotations")
+    # The anchor (first) is the set closest to 0 deg; its labelling defines the grating axes
+    sets.sort(key=lambda r: (r['nominal_deg'], r['label']))
+    anchor = min(sets, key=lambda r: abs(_wrap(r['nominal_deg'], 360)))
+    return [anchor] + [r for r in sets if r is not anchor]
+
+
+def _wrap(angle, period):
+    return (angle + period / 2) % period - period / 2
+
+
+def resolve_rotations(patterns, nominals):
+    """
+    A spot pattern looks the same after 180 deg, so the image alone gives each grating's axis
+    only modulo 180 deg. The nominal rotations decide the rest: the sense of rotation in the image
+    (mount and camera may mirror it) is taken from the images whose nominal is not a multiple of
+    90 deg, then each image's labels are flipped where needed to follow its nominal. Returns the
+    flips, the sense (+1/-1) and notes.
+    """
+    ang = np.array([np.degrees(np.arctan2(p.a1[1], p.a1[0])) for p in patterns])
+    rel, nom = ang - ang[0], np.array(nominals) - nominals[0]
+    notes = []
+    informative = [i for i in range(1, len(patterns)) if abs(_wrap(nom[i], 90)) > 1]
+    if informative:
+        cost = {s: sum(abs(_wrap(rel[i] - s * nom[i], 180)) for i in informative) for s in (1, -1)}
+        sense = min(cost, key=cost.get)
+    else:
+        sense = 1
+        if any(abs(abs(_wrap(n, 180)) - 90) < 1 for n in nom):
+            notes.append("rotation sense undetermined (every image is a multiple of 90 deg from the "
+                         "first): images 90 deg from it may carry labels turned by 180 deg. The camera "
+                         "fit is unaffected; add a 45 deg image to settle it")
+    flips = [False]
+    for i in range(1, len(patterns)):
+        expected = sense * nom[i]
+        off = _wrap(rel[i] - expected, 180)
+        if abs(off) > ROTATION_MISMATCH_DEG:
+            notes.append(f"image {i + 1} ({nominals[i]:g} deg nominal) is rotated {rel[i]:+.1f} deg from the "
+                         f"first image; expected {expected:+.1f} (mod 180)")
+        flips.append(bool(abs(_wrap(rel[i] - expected, 360)) > 90))
+    return flips, sense, notes
+
+
+def reference_calibration(ref_sets, config, fixed=None):
+    """
+    Measures the reference image(s) and calibrates the camera. ref_sets: list of
+    dict(frame, label, nominal_deg); one set is the classic single-image reference, several are
+    one grating at several rotations, fitted with one shared camera.
+    """
+    cam, det, ref_cfg = config['camera'], config['detection'], config['reference']
     det_args = _detection_args(det)
-
+    wavelength_nm = config['wavelength'].getfloat('wavelength_nm')
     rnx, rny = ref_cfg.getint('nx'), ref_cfg.getint('ny')
-    snx, sny = smp_cfg.getint('nx'), smp_cfg.getint('ny')
-    ref_pat = spots.measure_pattern(ref_frame, rnx, rny, **det_args)
-    smp_pat = spots.measure_pattern(sample_frame, snx, sny, **det_args)
-
     ref_info = reference_period(ref_cfg, rnx, rny, wavelength_nm)
     sin_x, sin_y = ref_info['sin_x'], ref_info['sin_y']
     F0 = cam.getfloat('focal_length_mm') * 1e3 / cam.getfloat('pixel_pitch_um')
-    model = lattice.DistortionModel.parse(det.get('distortion', 'k1'))
-    ref_fit = lattice.fit_reference(ref_pat, sin_x, sin_y, F0, model)
+    model = fixed.model if fixed is not None else lattice.DistortionModel.parse(det.get('distortion', 'k1'))
+
+    pats = [spots.measure_pattern(ref_sets[0]['frame'], rnx, rny, **det_args)]
+    for rs in ref_sets[1:]:
+        # The zero order is the beam itself: it lands on the same pixel at every rotation
+        pats.append(spots.measure_pattern(rs['frame'], rnx, rny, **det_args, center_hint=pats[0].center))
+    notes = []
+    if len(pats) == 1:
+        ref_fit = lattice.fit_reference(pats[0], sin_x, sin_y, F0, model, fixed=fixed)
+        fit_alt = (lambda m: lattice.fit_reference(pats[0], sin_x, sin_y, F0, m, leave_one_out=False))
+        sense = None
+    else:
+        flips, sense, notes = resolve_rotations(pats, [rs['nominal_deg'] for rs in ref_sets])
+        for p, f in zip(pats, flips):
+            if f:
+                spots.flip_labels(p)
+        k1 = lattice.DistortionModel(1, False)
+        singles = [lattice.fit_reference(p, sin_x, sin_y, F0, k1 if fixed is None else model,
+                                         leave_one_out=False, fixed=fixed) for p in pats]
+        images = [lattice.ref_image(p, rs['label'], rs['nominal_deg'], f)
+                  for p, rs, f in zip(pats, ref_sets, flips)]
+        ref_fit = lattice.fit_reference_multi(images, singles, sin_x, sin_y, model, fixed=fixed)
+        fit_alt = (lambda m: lattice.fit_reference_multi(images, singles, sin_x, sin_y, m, checks=False))
+    return dict(patterns=pats, fit=ref_fit, info=ref_info, sin=(sin_x, sin_y), model=model,
+                fit_alt=None if fixed is not None else fit_alt, notes=notes, sense=sense,
+                labels=[rs['label'] for rs in ref_sets], wavelength_nm=wavelength_nm)
+
+
+def analyse(ref_sets, sample_frame, config, fixed=None):
+    det = config['detection']
+    smp_cfg = config['sample']
+    det_args = _detection_args(det)
+    cal = reference_calibration(ref_sets, config, fixed)
+    ref_pat, ref_fit, ref_info, model = cal['patterns'][0], cal['fit'], cal['info'], cal['model']
+    sin_x, sin_y = cal['sin']
+    wavelength_nm = cal['wavelength_nm']
+
+    snx, sny = smp_cfg.getint('nx'), smp_cfg.getint('ny')
+    smp_pat = spots.measure_pattern(sample_frame, snx, sny, **det_args)
     smp_fit = lattice.fit_sample(smp_pat, ref_fit)
     # Self-check: measure the reference as if it were a sample; it should return its own period
     ref_check = lattice.fit_sample(ref_pat, ref_fit)
@@ -163,18 +289,21 @@ def analyse(ref_frame, sample_frame, config):
     # Distortion-model sensitivity: redo the measurement with the tangential terms toggled. The
     # shift counts only if that model also fits the reference (an inadequate model is not a
     # plausible alternative); it is taken as the half-width of a rectangular distribution.
+    # A camera from a calibration file has its own uncertainty in the budget instead.
     alt_model = model.alternative()
-    alternative = dict(model=alt_model.name, counted=False, shift_ppm=None, rms_px=None)
+    alternative = dict(model=alt_model.name, counted=False, shift_ppm=None, rms_px=None,
+                       fixed_from=ref_fit.fixed_from)
     u_model = np.zeros(2)
-    try:
-        alt_ref = lattice.fit_reference(ref_pat, sin_x, sin_y, F0, alt_model, leave_one_out=False)
-        shift = lattice.fit_sample(smp_pat, alt_ref).mags / smp_fit.mags - 1
-        alternative.update(shift_ppm=shift * 1e6, rms_px=_rms(alt_ref.residuals),
-                           counted=_rms(alt_ref.residuals) <= lattice.ADEQUATE_RMS_RATIO * _rms(ref_fit.residuals))
-        if alternative['counted']:
-            u_model = np.abs(shift) / np.sqrt(3)
-    except RuntimeError:
-        pass
+    if cal['fit_alt'] is not None:
+        try:
+            alt_ref = cal['fit_alt'](alt_model)
+            shift = lattice.fit_sample(smp_pat, alt_ref).mags / smp_fit.mags - 1
+            alternative.update(shift_ppm=shift * 1e6, rms_px=_rms(alt_ref.residuals),
+                               counted=_rms(alt_ref.residuals) <= lattice.ADEQUATE_RMS_RATIO * _rms(ref_fit.residuals))
+            if alternative['counted']:
+                u_model = np.abs(shift) / np.sqrt(3)
+        except RuntimeError:
+            pass
 
     axes = {}
     for a, (name, g, idx, count) in enumerate((('X', smp_fit.g1, slice(2, 4), snx),
@@ -226,6 +355,7 @@ def analyse(ref_frame, sample_frame, config):
     return dict(wavelength_nm=wavelength_nm, reference_source=ref_info['source'],
                 reference_info=ref_info,
                 reference_sin_steps=[sin_x, sin_y], ref_pattern=ref_pat, smp_pattern=smp_pat,
+                ref_patterns=cal['patterns'], ref_labels=cal['labels'], ref_notes=cal['notes'],
                 ref_fit=ref_fit, smp_fit=smp_fit, axes=axes, diagnostics=diagnostics)
 
 
@@ -241,25 +371,60 @@ def _rms(res):
 
 # --- Output ---------------------------------------------------------------------------------
 
-def print_summary(r, ref_name, smp_name, ref_frame, smp_frame):
-    rf, sf, rp, sp = r['ref_fit'], r['smp_fit'], r['ref_pattern'], r['smp_pattern']
+def print_reference(r, ref_name):
+    rf, rps = r['ref_fit'], r['ref_patterns']
+    rp = rps[0]
     pitch_um = r['pixel_pitch_um']
-    print(f"\nArgus  {datetime.now():%Y-%m-%d %H:%M}   angles at {r['wavelength_nm']} nm (air)")
-    if r['reference_info']['interim']:
-        print(f"*** INTERIM RESULT: {r['reference_info']['interim_reason']} ***")
-    print(f"\nReference  {ref_name}  {rp.nx} x {rp.ny}   ({r['reference_source']})")
-    print(f"  spots used {len(rp.used)}/{rp.nx * rp.ny}   fit rms {_rms(rf.residuals):.3f} px   "
+    multi = rf.images is not None
+    n_used = sum(len(p.used) for p in rps)
+    print(f"\nReference  {ref_name}  {rp.nx} x {rp.ny}"
+          + (f"  at {len(rps)} rotations" if multi else '') + f"   ({r['reference_source']})")
+    print(f"  spots used {n_used}/{rp.nx * rp.ny * len(rps)}   fit rms {_rms(rf.residuals):.3f} px   "
           f"chi2_red {rf.chi2_red:.1f}")
     cam = rf.camera
     print(f"  focal length {rf.F:.1f} px = {rf.F * pitch_um * 1e-3:.3f} mm   "
-          f"rotation {np.degrees(rf.phi):+.3f} deg   leave-one-out rms {rf.loo_rms:.3f} px")
+          f"rotation {np.degrees(rf.phi):+.3f} deg   "
+          + (f"held-out image rms {rf.loo_rms:.3f} px" if multi else f"leave-one-out rms {rf.loo_rms:.3f} px"))
     coefs = [f"k{i + 1} {v:+.3f}" for i, v in enumerate(cam.k_opencv)]
     if cam.model.tangential:
         coefs += [f"p1 {cam.p_opencv[0]:+.4f}", f"p2 {cam.p_opencv[1]:+.4f}"]
     print(f"  distortion (Brown-Conrady, OpenCV convention): {', '.join(coefs)}   "
           f"principal point ({cam.pp[0]:.0f}, {cam.pp[1]:.0f}) px")
+    if rf.fixed_from:
+        print(f"  principal point and distortion held from {rf.fixed_from}")
     print(f"  reference zero order is ({cam.axis[0] * 1e3:+.2f}, {cam.axis[1] * 1e3:+.2f}) mrad "
           "from the lens axis")
+    if multi:
+        print(f"\n  {'image':14s}{'nominal':>9s}{'fitted rot':>12s}{'spots':>7s}{'rms px':>8s}"
+              f"{'held-out px':>13s}{'zero-order offset (mrad)':>27s}")
+        for im in rf.images:
+            ho = im['held_out_rms_px']
+            print(f"  {im['label']:14s}{im['nominal_deg']:>9g}{im['rotation_deg']:>+12.3f}"
+                  f"{im['spots_used']:>7d}{im['rms_px']:>8.3f}{('-' if ho is None else f'{ho:.3f}'):>13s}"
+                  f"{'({:+.3f}, {:+.3f})'.format(*im['zero_order_offset_mrad']):>27s}"
+                  + ('   labels turned 180 deg' if im['flipped'] else ''))
+        if rf.y_ratio_ppm is not None:
+            print(f"  period ratio y/x seen by the camera: {rf.y_ratio_ppm:+.0f} +/- {rf.u_y_ratio_ppm:.0f} ppm "
+                  "(relative to the input periods)")
+        if rf.grating_fixed_rms is not None:
+            print(f"  residual turning with the grating (mean per order over rotations): "
+                  f"{rf.grating_fixed_rms:.3f} px; noise alone would give {rf.grating_fixed_expected:.3f} px")
+        if np.isfinite(rf.extrapolation_rms):
+            print(f"  extrapolation check: calibrated without the outer rings, the model predicts them "
+                  f"to {rf.extrapolation_rms:.3f} px rms")
+        rfd = np.degrees(np.arctan(rf.t_extent))
+        print(f"  field calibrated: X +/-{rfd[0]:.2f}, Y +/-{rfd[1]:.2f} deg, out to "
+              f"{np.degrees(np.arctan(np.hypot(*rf.t_points.T).max())):.2f} deg from the zero order")
+    for n in r.get('ref_notes', []):
+        print(f"  note: {n}")
+
+
+def print_summary(r, ref_name, smp_name, ref_frames, smp_frame):
+    sf, sp = r['smp_fit'], r['smp_pattern']
+    print(f"\nArgus  {datetime.now():%Y-%m-%d %H:%M}   angles at {r['wavelength_nm']} nm (air)")
+    if r['reference_info']['interim']:
+        print(f"*** INTERIM RESULT: {r['reference_info']['interim_reason']} ***")
+    print_reference(r, ref_name)
     print(f"\nSample  {smp_name}  {sp.nx} x {sp.ny}")
     excluded = [s for s in sp.spots if not s.used]
     print(f"  spots used {len(sp.used)}/{sp.nx * sp.ny}"
@@ -312,6 +477,8 @@ def print_summary(r, ref_name, smp_name, ref_frame, smp_frame):
     print(f"  reference self-check: X {d['reference_self_check_x']['ppm']:+.0f} ppm, "
           f"Y {d['reference_self_check_y']['ppm']:+.0f} ppm (recovered vs input period)")
     alt = d['distortion_alternative']
+    if alt.get('fixed_from'):
+        print(f"  distortion fixed from the calibration file; its uncertainty is in the camera calibration term")
     if alt['shift_ppm'] is not None:
         print(f"  distortion model {alt['model']} instead moves the result by X {alt['shift_ppm'][0]:+.0f} ppm, "
               f"Y {alt['shift_ppm'][1]:+.0f} ppm" + ("" if alt['counted'] else
@@ -336,11 +503,18 @@ def print_summary(r, ref_name, smp_name, ref_frame, smp_frame):
         z = d['zero_order']
         print(f"  zero-order leak: SNR {z['snr']:.0f}, offset from fitted centre "
               f"({z['offset_px'][0]:+.2f}, {z['offset_px'][1]:+.2f}) px")
-    for label, frame, pat in (('reference', ref_frame, rp), ('sample', smp_frame, sp)):
+    _print_frame_notes(r, ref_frames, smp_frame)
+
+
+def _print_frame_notes(r, ref_frames, smp_frame=None):
+    rows = [(f"reference {lab}" if len(ref_frames) > 1 else 'reference', fr, pat)
+            for lab, fr, pat in zip(r['ref_labels'], ref_frames, r['ref_patterns'])]
+    if smp_frame is not None:
+        rows.append(('sample', smp_frame, r['smp_pattern']))
+    for label, frame, pat in rows:
         notes = frame.notes + pat.notes + ([f"{pat.hot_pixels} hot pixels replaced"] if pat.hot_pixels else [])
         for n in notes:
             print(f"  {label}: {n}")
-    for label, frame in (('reference', ref_frame), ('sample', smp_frame)):
         if not frame.dark_subtracted:
             print(f"  {label}: no dark frame; background estimated from the image")
 
@@ -378,8 +552,40 @@ def _jsonable(obj):
     return obj
 
 
-def write_json(path, r, ref_frame, smp_frame, names):
-    rf, sf = r['ref_fit'], r['smp_fit']
+def _reference_json(r, ref_frames, frame_info):
+    rf = r['ref_fit']
+    fit = dict(F_px=rf.F, u_F_px=rf.u_F, focal_length_mm=rf.F * r['pixel_pitch_um'] * 1e-3,
+               center_px=rf.c, rotation_deg=np.degrees(rf.phi),
+               distortion=dict(model='Brown-Conrady (OpenCV convention)',
+                               terms=rf.model.name, k=rf.camera.k_opencv,
+                               p=rf.camera.p_opencv if rf.model.tangential else None,
+                               principal_point_px=rf.camera.pp,
+                               zero_order_from_lens_axis_mrad=rf.camera.axis * 1e3,
+                               fixed_from=rf.fixed_from),
+               chi2_red=rf.chi2_red, rms_px=_rms(rf.residuals),
+               leave_one_out_rms_px=rf.loo_rms,
+               extrapolation_rms_px=rf.extrapolation_rms,
+               spots_used=sum(len(p.used) for p in r['ref_patterns']))
+    if rf.images is not None:
+        fit.update(images=[{k: v for k, v in im.items() if k != 'residuals'} for im in rf.images],
+                   y_ratio_ppm=rf.y_ratio_ppm, u_y_ratio_ppm=rf.u_y_ratio_ppm,
+                   grating_fixed_rms_px=rf.grating_fixed_rms,
+                   grating_fixed_expected_px=rf.grating_fixed_expected, notes=r['ref_notes'])
+    frames = [frame_info(f) for f in ref_frames]
+    return dict(source=r['reference_source'], period_file=r['reference_info']['period_file'],
+                u_rel_period=r['reference_info']['u_rel'], sin_steps=r['reference_sin_steps'],
+                frame=frames[0] if len(frames) == 1 else frames, fit=fit)
+
+
+def _frame_info(frame):
+    return dict(paths=frame.paths, n_frames=frame.n_frames, bit_depth=frame.bit_depth,
+                timestamp=frame.timestamp, wavelength_nm=frame.wavelength_nm,
+                environment=asdict(frame.env) if frame.env else None,
+                dark_subtracted=frame.dark_subtracted, notes=frame.notes)
+
+
+def write_json(path, r, ref_frames, smp_frame, names):
+    sf = r['smp_fit']
 
     def frame_info(frame):
         return dict(paths=frame.paths, n_frames=frame.n_frames, bit_depth=frame.bit_depth,
@@ -390,21 +596,7 @@ def write_json(path, r, ref_frame, smp_frame, names):
     out = dict(
         created=datetime.now(), wavelength_nm=r['wavelength_nm'], wavelength_medium='air',
         interim=r['reference_info']['interim'], interim_reason=r['reference_info']['interim_reason'],
-        reference=dict(name=names[0], source=r['reference_source'],
-                       period_file=r['reference_info']['period_file'],
-                       u_rel_period=r['reference_info']['u_rel'],
-                       sin_steps=r['reference_sin_steps'], frame=frame_info(ref_frame),
-                       fit=dict(F_px=rf.F, u_F_px=rf.u_F, focal_length_mm=rf.F * r['pixel_pitch_um'] * 1e-3,
-                                center_px=rf.c, rotation_deg=np.degrees(rf.phi),
-                                distortion=dict(model='Brown-Conrady (OpenCV convention)',
-                                                terms=rf.model.name, k=rf.camera.k_opencv,
-                                                p=rf.camera.p_opencv if rf.model.tangential else None,
-                                                principal_point_px=rf.camera.pp,
-                                                zero_order_from_lens_axis_mrad=rf.camera.axis * 1e3),
-                                chi2_red=rf.chi2_red, rms_px=_rms(rf.residuals),
-                                leave_one_out_rms_px=rf.loo_rms,
-                                extrapolation_rms_px=rf.extrapolation_rms,
-                                spots_used=len(r['ref_pattern'].used))),
+        reference=dict(name=names[0], **_reference_json(r, ref_frames, frame_info)),
         sample=dict(name=names[1], frame=frame_info(smp_frame),
                     fit=dict(center_px=sf.c, zero_order_direction=sf.zero_dir, g1=sf.g1, g2=sf.g2,
                              chi2_red=sf.chi2_red,
@@ -417,13 +609,18 @@ def write_json(path, r, ref_frame, smp_frame, names):
         json.dump(_jsonable(out), f, indent=2)
 
 
+RESIDUAL_LABEL_MAX = 60          # more spots than this: residual plot without per-spot labels
+
+
 def make_plots(out_dir, r, names):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
 
     for tag, pat, fit, name in (('reference', r['ref_pattern'], r['ref_fit'], names[0]),
-                                ('sample', r['smp_pattern'], r['smp_fit'], names[1])):
+                                ('sample', r.get('smp_pattern'), r.get('smp_fit'), names[1])):
+        if pat is None:
+            continue
         fig, ax = plt.subplots(figsize=(10, 8))
         img = np.clip(pat.resid, 0, None)
         ax.imshow(np.sqrt(img), cmap='gray', origin='upper')
@@ -433,7 +630,7 @@ def make_plots(out_dir, r, names):
             ax.annotate(f"{s.m},{s.n}", (s.x, s.y), xytext=(8, -8), textcoords='offset points',
                         color=color, fontsize=7)
         ax.plot(*fit.c, 'c+', ms=16)
-        z = r['diagnostics']['zero_order']
+        z = r.get('diagnostics', {}).get('zero_order')
         if tag == 'sample' and z:
             ax.plot(z['x'], z['y'], 'o', mfc='none', mec='orange', ms=12)
         ax.set_title(f"{name}: green = used, red = excluded, cyan = fitted centre")
@@ -441,17 +638,25 @@ def make_plots(out_dir, r, names):
         fig.savefig(os.path.join(out_dir, f"overlay_{tag}.png"), dpi=120)
         plt.close(fig)
 
-    fig, axs = plt.subplots(1, 2, figsize=(14, 6))
-    for ax, pat, fit, name in ((axs[0], r['ref_pattern'], r['ref_fit'], names[0]),
-                               (axs[1], r['smp_pattern'], r['smp_fit'], names[1])):
-        pos = np.array([[s.x, s.y] for s in pat.used])
+    panels = [(r['ref_pattern'], r['ref_fit'], names[0])]
+    if r.get('smp_fit') is not None:
+        panels.append((r['smp_pattern'], r['smp_fit'], names[1]))
+    fig, axs = plt.subplots(1, len(panels), figsize=(7 * len(panels), 6), squeeze=False)
+    for ax, (pat, fit, name) in zip(axs[0], panels):
+        pos = getattr(fit, 'positions', None)
+        if pos is None:
+            pos = np.array([[s.x, s.y] for s in pat.used])
         res = fit.residuals
-        scale = 0.25 * np.ptp(pos[:, 0]) / max(np.abs(res).max(), 1e-9)
+        crowded = len(pos) > RESIDUAL_LABEL_MAX
+        # arrows sized against the typical residual so one outlier does not dwarf the rest
+        typical = np.percentile(np.hypot(*res.T), 90) if crowded else np.abs(res).max()
+        scale = (0.05 if crowded else 0.25) * np.ptp(pos[:, 0]) / max(typical, 1e-9)
         ax.quiver(pos[:, 0], pos[:, 1], res[:, 0], res[:, 1], angles='xy', scale_units='xy',
-                  scale=1 / scale, color='C3')
-        for (x, y), (dx, dy) in zip(pos, res):
-            ax.annotate(f"{np.hypot(dx, dy):.3f}", (x, y), xytext=(4, 4), textcoords='offset points',
-                        fontsize=6)
+                  scale=1 / scale, color='C3', width=0.002 if crowded else None)
+        if not crowded:
+            for (x, y), (dx, dy) in zip(pos, res):
+                ax.annotate(f"{np.hypot(dx, dy):.3f}", (x, y), xytext=(4, 4), textcoords='offset points',
+                            fontsize=6)
         ax.set_xlim(0, pat.image.shape[1])
         ax.set_ylim(pat.image.shape[0], 0)
         ax.set_aspect('equal')
@@ -515,7 +720,7 @@ def align(ref_files, ref_dark, raw_format, config, shift_mm, out_root):
 
     sig = np.array([s.sigma_px for s in pat.used if np.isfinite(s.sigma_px)])
     saturated = sum(s.saturated for s in pat.spots)
-    peak_fraction = max(s.peak for s in pat.spots) / frame.full_scale
+    peak_fraction = max(s.raw_peak for s in pat.spots) / frame.full_scale
     h, w = frame.image.shape
     c = rf.c
 
@@ -595,6 +800,14 @@ def main():
     parser.add_argument('--align', action='store_true',
                         help="alignment mode: fit the reference images only and report focus (spot size), "
                              "camera scale F and its change since the previous --align run")
+    parser.add_argument('--ref-rotations', nargs='+', metavar='PATH',
+                        help="the reference shot at several rotations about the beam: folders, files or "
+                             "wildcards; names carry 'Rot<deg>' (and 'Seq<n>' for repeats), darks 'Dark'. "
+                             "Fitted with one shared camera; without --sample, calibrates only and writes "
+                             "camera_calibration.json")
+    parser.add_argument('--calibration-file',
+                        help="camera_calibration.json whose principal point and distortion are held fixed "
+                             "(overrides [camera] calibration_file; 'none' to ignore it)")
     parser.add_argument('--shift-mm', type=float,
                         help="with --align: how far the reference grating was moved along the beam since the "
                              "previous --align run, mm (positive = toward the lens); gives the camera's "
@@ -616,8 +829,25 @@ def main():
     raw_format = sources.RawFormat(width=cam.getint('raw_width', 1280),
                                    height=cam.getint('raw_height', 1024),
                                    pixel_format=cam.get('raw_pixel_format', 'auto'))
-    ref_files = pick(args.ref, 'reference_images')
-    ref_dark = pick_dark(args.ref, args.ref_dark, 'reference_darks')
+    cal_path = args.calibration_file if args.calibration_file is not None else cam.get('calibration_file', '').strip()
+    fixed = None
+    if cal_path and cal_path.lower() != 'none':
+        fixed = lattice.load_calibration(_resolve(cal_path))
+    out_root = args.out or _resolve(paths.get('output_dir', 'output'))
+    ref_name = config['reference'].get('name', 'reference')
+
+    if args.ref_rotations:
+        if args.ref or args.align:
+            parser.error("--ref-rotations replaces --ref and does not combine with --align")
+        ref_sets = []
+        for rs in rotation_sets(args.ref_rotations):
+            rs['frame'] = sources.load_frame(rs['images'], rs['darks'] or None, raw_format)
+            ref_sets.append(rs)
+        if not args.sample:
+            calibrate_only(ref_sets, config, fixed, ref_name, out_root, not args.no_plots)
+            return
+    ref_files = pick(args.ref, 'reference_images') if not args.ref_rotations else None
+    ref_dark = pick_dark(args.ref, args.ref_dark, 'reference_darks') if not args.ref_rotations else None
     if args.align:
         if not ref_files:
             parser.error("--align needs reference images (--ref or [paths] reference_images)")
@@ -628,25 +858,85 @@ def main():
         parser.error("--shift-mm is only used with --align")
     smp_files = pick(args.sample, 'sample_images')
     smp_dark = pick_dark(args.sample, args.sample_dark, 'sample_darks')
-    if not ref_files or not smp_files:
+    if not (ref_files or args.ref_rotations) or not smp_files:
         parser.error("reference and sample images are required (command line or [paths] in config.ini)")
 
-    ref_frame = sources.load_frame(ref_files, ref_dark or None, raw_format)
+    if not args.ref_rotations:
+        ref_sets = [dict(frame=sources.load_frame(ref_files, ref_dark or None, raw_format),
+                         label='reference', nominal_deg=0.0)]
     smp_frame = sources.load_frame(smp_files, smp_dark or None, raw_format)
-    names = (config['reference'].get('name', 'reference'), config['sample'].get('name', 'sample'))
+    names = (ref_name, config['sample'].get('name', 'sample'))
+    ref_frames = [rs['frame'] for rs in ref_sets]
 
-    r = analyse(ref_frame, smp_frame, config)
+    r = analyse(ref_sets, smp_frame, config, fixed)
     r['pixel_pitch_um'] = config['camera'].getfloat('pixel_pitch_um')
-    print_summary(r, *names, ref_frame, smp_frame)
+    print_summary(r, *names, ref_frames, smp_frame)
 
-    out_root = args.out or _resolve(paths.get('output_dir', 'output'))
     out_dir = os.path.join(out_root, f"{datetime.now():%Y%m%d_%H%M%S}_{names[1]}")
     os.makedirs(out_dir, exist_ok=True)
-    write_json(os.path.join(out_dir, 'results.json'), r, ref_frame, smp_frame, names)
-    write_spot_csv(os.path.join(out_dir, 'spots_reference.csv'), r['ref_pattern'], r['ref_fit'].residuals)
+    write_json(os.path.join(out_dir, 'results.json'), r, ref_frames, smp_frame, names)
+    _write_reference_csvs(out_dir, r)
     write_spot_csv(os.path.join(out_dir, 'spots_sample.csv'), r['smp_pattern'], r['smp_fit'].residuals)
+    if len(ref_sets) > 1:
+        _save_calibration(out_dir, r, ref_frames, names[0])
     if not args.no_plots:
         make_plots(out_dir, r, names)
+    print(f"\nResults written to {out_dir}")
+
+
+def _write_reference_csvs(out_dir, r):
+    rf = r['ref_fit']
+    if rf.images is None:
+        write_spot_csv(os.path.join(out_dir, 'spots_reference.csv'), r['ref_pattern'], rf.residuals)
+        return
+    for pat, im in zip(r['ref_patterns'], rf.images):
+        write_spot_csv(os.path.join(out_dir, f"spots_reference_{im['label']}.csv"), pat, im['residuals'])
+
+
+def _save_calibration(out_dir, r, ref_frames, ref_name):
+    path = os.path.join(out_dir, 'camera_calibration.json')
+    rf = r['ref_fit']
+    lattice.save_calibration(path, rf, dict(
+        created=datetime.now().isoformat(timespec='seconds'), reference=ref_name,
+        reference_source=r['reference_source'],
+        images=[dict(label=im['label'], nominal_deg=im['nominal_deg'], files=fr.paths)
+                for im, fr in zip(rf.images or [dict(label='reference', nominal_deg=0.0)], ref_frames)],
+        rms_px=_rms(rf.residuals), held_out_rms_px=rf.loo_rms,
+        note="principal point and distortion for [camera] calibration_file; F is refitted every session"))
+    print(f"  camera calibration written to {path}")
+
+
+def calibrate_only(ref_sets, config, fixed, ref_name, out_root, plots):
+    """--ref-rotations without a sample: the multi-image camera calibration on its own."""
+    cal = reference_calibration(ref_sets, config, fixed)
+    rf = cal['fit']
+    r = dict(wavelength_nm=cal['wavelength_nm'], reference_source=cal['info']['source'],
+             reference_info=cal['info'], reference_sin_steps=list(cal['sin']),
+             ref_pattern=cal['patterns'][0], ref_patterns=cal['patterns'], ref_labels=cal['labels'],
+             ref_notes=cal['notes'], ref_fit=rf,
+             pixel_pitch_um=config['camera'].getfloat('pixel_pitch_um'))
+    print(f"\nArgus camera calibration  {datetime.now():%Y-%m-%d %H:%M}")
+    print_reference(r, ref_name)
+    if cal['fit_alt'] is not None and len(ref_sets) > 1:
+        try:
+            alt = cal['fit_alt'](cal['model'].alternative())
+            print(f"  distortion model {alt.model.name} instead: fit rms {_rms(alt.residuals):.3f} px")
+        except RuntimeError:
+            pass
+    frames = [rs['frame'] for rs in ref_sets]
+    _print_frame_notes(r, frames)
+
+    out_dir = os.path.join(out_root, f"{datetime.now():%Y%m%d_%H%M%S}_calibration")
+    os.makedirs(out_dir, exist_ok=True)
+    _write_reference_csvs(out_dir, r)
+    with open(os.path.join(out_dir, 'results.json'), 'w') as f:
+        json.dump(_jsonable(dict(created=datetime.now(), wavelength_nm=r['wavelength_nm'],
+                                 reference=dict(name=ref_name, **_reference_json(r, frames, _frame_info)))),
+                  f, indent=2)
+    if len(ref_sets) > 1:
+        _save_calibration(out_dir, r, frames, ref_name)
+    if plots:
+        make_plots(out_dir, r, (ref_name, ''))
     print(f"\nResults written to {out_dir}")
 
 

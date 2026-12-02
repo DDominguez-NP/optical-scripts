@@ -7,6 +7,11 @@ Measure the diffraction angle of 1310 nm 9 × 5-spot DOEs.
 - Nominal spot spacing 0.66° (both axes), tolerance ±0.001° (≈ ±1500 ppm).
 - Measurement target: ≤ 150 ppm (k = 2) on the angle; reference-grating calibration target ≤ 50 ppm (k = 2).
 - DOE period ≈ 113.7 µm. DOE orders: m_x = −4..+4 (9 spots), m_y = −2..+2 (5 spots), zero order present.
+- The 0.66° spec is in air at 1310 nm (user, 2026-11-18). ArgusEye already reports at 1310.0 nm in air from the period. The measurement λ only has to be stable between reference and DUT shots, so no Ciddor correction is needed for the reported angle.
+- Production use case (2026-11-18): first batch is < 20 POC1 9×5 DOEs, measured by the user.
+  - One 9×5 from the batch is characterized on the Keyence (X and Y) and becomes the reference; the rest are measured against it (same design).
+  - Priority: few measurements and few part swaps per DUT.
+  - Error budget from the same-design MS-460 test: ~60 ppm X / ~100 ppm Y (k=1) excluding the reference period.
 
 ## Method (substitution with a Fourier lens)
 - Collimated 1310 nm beam → grating at the front focal plane of the lens → camera at the back focal plane.
@@ -70,9 +75,63 @@ Bare-bones single-pair analysis is built: `ArgusEye.py` (CLI, report, outputs), 
   - Bench results (2026-11-16, MS-460, 5 mm grating moves):
     - test 1: camera 3.4 mm short of the back focal plane; lens tube rebuilt;
     - test 2: 0.40 mm beyond;
-    - test 3 (`Images/185mm_*`, `180mm_*`): 0.058 mm short (ΔF +81 ppm), F = 59.97 mm, spot σ 3.6 px.
-  - Residual sensitivity is Δz/f² ≈ 16 ppm per mm of reference/DOE position difference, so keep both parts within ~1 mm of the same position.
-  - Next: collimation check (spot size vs tube setting; σ 3.6 px vs ~2.5 px expected), then re-measure the MS-500.
+    - test 3 (`Images/185mm_*`, `180mm_*`): 0.058 mm short (ΔF +81 ppm), F = 59.97 mm, spot σ 3.6 px;
+    - test 4 (`Images/111626-1638/`, after a 0.09-turn lengthening): 0.008 mm beyond (±0.002; ΔF −10 ppm), F = 59.983 mm, spot σ 3.7 px, fit rms 0.13 px, zero order 30 px left of and 73 px above the sensor centre. The 0.066 mm move matched the 0.058 mm intended. Position accepted; the remaining 0.01 turn is below hand resolution.
+  - Residual sensitivity is Δz/f², now ≈ 2 ppm per mm of reference/DOE position difference (was ~16 ppm/mm at test 3). Still keep both parts at the same position.
+  - Tube scan (2026-11-18, `Images/111826/`, MS-460 fixed; −1, −½, 0, +½, +1 turn, + = shorter tube, 0.635 mm/turn):
+    - Spot σ on the 10 spots unsaturated in every set: 4.81, 4.51, 4.15, 3.84, 3.50 px, still falling at +1. A Gaussian-beam fit puts best focus about 1.6–2.1 mm closer to the lens than the back focal plane (+2.5 to +3.3 turns), so the beam into the lens is slightly converging. That is consistent with a fixed collimator aligned at a longer wavelength (~60 µm fibre offset in the F220FC). It costs spot size, not scale: the back-focal-plane test does not depend on collimation. The camera stays at the mark.
+    - F against tube setting (clean sets −1, −½, 0: 11995.5, 11996.2, 11998.2 px) gives ≈ −354 ppm per mm of Δz, so (1 − d/f) ≈ −0.021: the grating sits ≈ 1.3 mm beyond the front focal plane, i.e. nearly image-side telecentric (≈ 0.4 ppm per µm of focus drift).
+    - F at the mark is 11998.2 px against 11996.6 on 11/16 (+133 ppm), between sessions; the cause is unknown (wavelength, temperature or tube reset). The reference must be measured in the same session as the DOE.
+    - The +½ and +1 sets saturated (20 and 38 spots clipped at 65504). Keep peaks ≤ ~80%: spots brighten toward focus.
+    - Dark medians ranged 1344–2496 counts within 4 minutes; check that the sensor temperature is stable.
+    - Bristol (NuView) log `NuView log 1.csv` held timestamps only, with no wavelength column; the user read ~1308.4 nm off the screen.  - Fix (2026-11-18): saturation is now judged on the raw per-pixel maximum before dark subtraction (`Frame.raw_peak`, `Spot.raw_peak`). Before this, a dark of ~1800 counts hid clipped spots (raw 65504 read as 97% < 98%).
+- MS-500 re-measurement (2026-11-18, `Images/111826-1638/`):
+  - Setup: interleaved MS460-Seq1, MS500-Seq1, … Seq3 (16:22–16:36), 10 frames + 1 dark each, camera at the back-focal-plane mark.
+  - Wavelength: Bristol `NuView log 1.csv`, now with a wavelength column; the laser was retuned to 1310.893 nm (vacuum) and held within 0.8 pm (< 1 ppm) all session. Reference F rose 59.983 → 60.091 mm (+1800 ppm) since 11/16, which matches the +1900 ppm λ change from 1308.4 nm: the camera and Bristol agree.
+  - Result (k1, diagonal pairs): X 1.14520 / 1.14512 / 1.14511°, Y 1.14605 / 1.14589 / 1.14587°.
+    - X = 1.1451° is +100 ppm vs the datasheet 1.14502°; Y is +800 ppm (Y uses the x period, since KeyMaster y is not measured).
+    - Against 11/12 (1.15348°), X fell 7300 ppm, which confirms the back-focal-plane offset as the cause of that mismatch.
+    - Across all 9 ref × sample pairings: X 1.14506–1.14525°. Reference re-seats move X ~90 ppm and sample re-seats ~40 ppm.
+  - Open issue, now the largest after the reference period:
+    - MS-500 fit rms is 0.70–0.76 px (11/12: 0.35 px) against 0.11 px for the reference. The residual is a fixed per-column pattern (left columns +, right −, same sign as 11/12) that repeats across all 3 sets.
+    - Distortion models k1 p1 p2, k1 k2 p1 p2 and k1 k2 k3 p1 p2 don't remove it (sample rms 0.57–0.73 px).
+    - A joint camera fit (scratch `smpmodel1118.py`, pair 2) gives X 1.1464°, Y 1.1466°: +1100 ppm X / +600 ppm Y vs the reference-only camera, with both fits at ~0.25 px. Neither camera fits both parts, so the MS-500 and MS-460 spots don't see the same mapping.
+    - Proposed discriminator: rotate the MS-500 180° in its mount. If the residual pattern flips, it belongs to the part (or its axial position); if it stays, it belongs to the optics.
+  - One MS-500 Seq1 spot saturated; Seq2/3 clean.
+  - Next: the rotation test, plus measuring each holder's plate-to-pattern distance.
+- Second MS-460 as the DUT (2026-11-18, `Images/111826-1718/`; DUT1, Ref1, DUT2, Ref2; Bristol logged only from 17:16, 1310.8927 nm ±0.15 pm, consistent with 16:2x):
+  - The DUT fits like the reference: 0.112–0.116 px rms against 0.112, all 48 spots used. Its residuals correlate 0.65 with the reference's (a shared camera pattern), even though the DUT is rotated +0.93° (spots moved up to 10 px).
+  - Ratio DUT/reference period: X 1.00000 (−26 to +13 ppm over the 4 pairings), Y +120 to +240 ppm. The setup and holders are sound for a same-field part.
+  - Peaks reached 62 100 of 65 504 (95%); keep exposure ≤ ~80%.
+  - Follow-up on the MS-500 (111826-1638): fitting only |m| ≤ 3 columns (inside the calibrated field) halves the sample rms to 0.33 px and moves the result to X 1.1469° / Y 1.1469° (X +1560 ppm vs all spots; X and Y now agree). So the outer ±5 columns, extrapolated beyond the reference field (±2.2°), drive most of the misfit and the X/Y split. The remaining 0.33 px is still 3× the reference.
+  - The datasheet value (0.93° at 1064 nm, two significant figures) only constrains the MS-500 to ~±5000 ppm. The earlier "+100 ppm vs datasheet" agreement is not evidence.
+  - Implication for the 9×5 DOE (±2.6° in x): the reference field must cover it. Options:
+    - a reference with wider spots, or the MS-460 measured at a second position or rotated 45°;
+    - a Keyence (KeyMaster) period for the MS-500 to check the extrapolation.
+- Multi-rotation calibration (built 2026-11-20, tested on synthetic data only; real images expected after Thanksgiving):
+  - `ArgusEye.py --ref-rotations <folder|files|globs> [--sample …]`. File names carry `Rot<deg>` (and `Seq<n>` for repeats); darks contain `Dark` and belong to their Rot/Seq group, or borrow one from the same rotation. In a folder, files without `Rot` are skipped.
+  - One camera is fitted to all images (`lattice.fit_reference_multi`): shared F, principal point, axis offset and distortion; per image a rotation and a zero-order offset (substrate wedge). The image nearest 0° is the anchor whose labels define the grating axes.
+  - Indexing works at any rotation (`spots._lattice_vectors` and both nx/ny assignments tried). Later images are indexed with the anchor's zero order as `center_hint`, so a pattern that loses an outer row off the sensor can't slide one order onto the faint ±9 orders.
+  - A pattern repeats itself after 180°. `resolve_rotations` takes the image's rotation sense (mount and camera may mirror it) from images at non-multiples of 90°, then flips labels (`spots.flip_labels`) to follow each nominal. With only multiples of 90°, the sense is undetermined (noted); the camera fit is unaffected.
+  - Report: per-image fitted rotation, rms, held-out-image rms (calibrate on the others, fit only its pose), zero-order offset; period ratio y/x seen by the camera (observable with ≥ 2 rotations mod 180°); residual that turns with the grating (mean per order in the grating frame, vs the noise-only level); outer-ring extrapolation check; field covered.
+  - Writes `camera_calibration.json` (principal point, distortion, their covariance). `[camera] calibration_file` (or `--calibration-file`, `none` to ignore) holds those fixed in later single-reference fits: only F, rotation and axis offset are fitted, and the file covariance enters the camera-calibration term. The distortion-model alternative is then not evaluated.
+  - The coverage check for sample spots now uses the convex hull of the reference spot directions (`lattice.outside_coverage`), not an x/y box. The 11/18 MS-460 DUT now shows 3 spots outside (corners of a part rotated 1°) instead of 1.
+  - Synthetic test (`scratchpad synth_rot.py`, 8 rotations, true model k1 p1 p2, mirrored sense, wedge, 0.05 px grating-fixed errors, y period +300 ppm):
+    - all labels resolved; held-out rms 0.074 px vs fit 0.069;
+    - y/x ratio +282 ± 11 ppm;
+    - grating-fixed residual 0.069 px vs 0.025 noise-only;
+    - with the true periods, the 9×5 came out at 0.66001° / 0.66000° (joint fit) vs 0.66001° / 0.65999° from the 0° image alone, with the camera term 8/6 ppm vs 22/25;
+    - calibration file + 0° image reproduces the joint result.
+  - Limits: rotations don't extend the calibrated radius (max 2.66° = the reference corners); the 9×5 corners at 2.95° are still extrapolated. Sensor height (1024 px, zero order ~73 px above centre) puts some corner spots off the sensor at 45°.
+  - Shooting plan: reference at 0, 45, …, 315° in one session, 10 frames + 1 dark each. Name like `MS460-Rot045-Seq1-…`; peaks ≤ 80%; tilt re-checked by retro-reflection after each turn; optionally a second 0° (`Rot000-Seq2`) at the end as a drift check.
+- Session 2026-12-01 (new roll mount, `Images/MS-460-*-120126-*`):
+  - Reference period: KeyMaster stage mode (`KeyMaster/output/20261201_MS-460-2-N-A_Ref_xy_stage`), X 243.900 / Y 243.899 um, 500 ppm (k=1) from the uncalibrated stage, interim. 1412 ppm shorter than the 11/12 Keyence value, so earlier angles rise ~1412 ppm. KeyMaster ratio MS-1148 / MS-460 = 0.466214 X / 0.466201 Y (+/-35 ppm, k=2, stage scale cancels): the test for ArgusEye's MS-1148 result.
+  - Back-focal-plane check (5 mm grating moves, Bristol logged): 0.158 mm beyond (8-bit set, no wavelength) -> 0.072 mm short after a 1/4 turn -> 0.024 mm short (accepted, ~7 ppm per mm of seating difference). Laser 1309.63 nm, drift < 1 ppm per set.
+  - Stray light: an edge-diffraction fringe pattern (1-5% of a spot peak) appeared once and merged with spots; gone with the apparatus boxed. Detection now drops blobs > 4x the median spot radius (`spots.EXTENDED_BLOB_FACTOR`).
+  - 8-rotation calibration (`Images/MS-460-Ref-120126-1756-RotationCalibration`, dial 74..344 deg in 45 deg steps, names like `185mm_74deg`): k1 p1 p2 fits 361 spots at 0.077 px (k1 alone 0.112), held-out 0.078, outer ring predicted to 0.097 px; y/x period ratio +1 +/- 18 ppm (KeyMaster -2.5 ppm); grating-fixed residual 0.021 px vs 0.028 noise-only; no wedge, beam stable. The 29 deg set turned ~10.8 deg more than the dial step (fitted, harmless). Saved as `calibration/camera_calibration_20261201.json`; config now uses it and `distortion = k1 p1 p2`. Valid while the lens and camera are untouched.
+  - Synthetic 9x5 at 0.66000 deg through this camera, against the 254 deg shot (ppm, k=1, excl. reference period): one shot + k1 57/55 (error +79/-18); calibration file + one shot 39/34 (+23/+23); joint 8 rotations 57/16 (+2/+2; its 55 ppm X distortion-model term counts the clearly worse k1 alternative, over-cautious).
+  - Fixes: rotation names may be `<n>deg` (`ROT_RE`); grid window scored by pattern spots minus faint (< 30% of a typical spot, `BRIGHT_SPOT_FRACTION`) so a row off the sensor no longer slides the labels onto the faint +/-9 orders (this had mislabelled 344 deg and, via the centre hint, other angles); pattern spots < 30% of the median flux are dropped (partly off the sensor); the joint fit starts its camera from both the anchor and the best single-image fit and keeps the better (single k1 fits of rotated images can sit in a false minimum).
+  - Next: MS-1148 Sample 1 vs the MS-460 (254 deg on the dial), rail 185 mm, then compare the period ratio with KeyMaster.
 - 2026-11-16 fixes:
   - images given on the command line no longer pick up the config's dark frames;
   - a dark whose bit depth differs from the images is rejected;

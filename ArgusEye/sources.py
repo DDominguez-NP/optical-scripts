@@ -62,6 +62,7 @@ class Frame:
     env: Environment = None
     dark_subtracted: bool = False
     notes: list = field(default_factory=list)
+    raw_peak: np.ndarray = None       # per-pixel maximum over the frames, before dark subtraction
 
     @property
     def full_scale(self):
@@ -176,7 +177,8 @@ def load_frame(paths, dark_paths=None, raw_format=None):
     stack = np.concatenate(stacks)
     frame = Frame(image=stack.mean(axis=0), paths=list(paths), bit_depth=max(depths),
                   n_frames=len(stack),
-                  timestamp=datetime.fromtimestamp(os.path.getmtime(paths[0])))
+                  timestamp=datetime.fromtimestamp(os.path.getmtime(paths[0])),
+                  raw_peak=stack.max(axis=0))
     frame.notes.extend(sorted({n for n in notes if n}))
     # Real frames always differ by noise; identical ones are one image saved repeatedly
     if len(stack) > 1:

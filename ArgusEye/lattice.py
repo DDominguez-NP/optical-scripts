@@ -18,6 +18,15 @@
 #
 # Reference fit: g1, g2 known (period from config), orthogonal, rotated by phi. Fit F, the principal
 #                point, phi, the axis offset and the distortion coefficients.
+# Multi-image reference fit (fit_reference_multi): the same reference shot at several rotations
+#                about the beam. One camera (F, principal point, axis offset, distortion) is shared;
+#                each image has its own rotation phi_i and a small zero-order offset (substrate
+#                wedge, which turns with the grating), relative to the first image. Rotations fill
+#                in the field around the lens axis, so the distortion is sampled at more azimuths
+#                and spot errors that turn with the grating separate from those fixed to the lens.
+# Fixed camera:  a calibration file (save_calibration) holds the principal point and distortion; a
+#                later single-image reference fit then fits only F, rotation and axis offset, and
+#                the file's covariance carries into the sample's calibration uncertainty.
 # Sample fit:    camera fixed from the reference. Fit (alpha0, beta0) relative to the reference's zero
 #                order and the free vectors g1, g2 (which absorb rotation and any non-orthogonality).
 #                |g| gives the sample period.
@@ -29,14 +38,18 @@
 import re
 from dataclasses import dataclass, field
 
+import json
+
 import numpy as np
 from scipy.optimize import least_squares
+from scipy.spatial import Delaunay
 
 from spots import outer_order
 
 T_SCALE = 0.04                 # typical |t|; coefficients are fitted in units scaled by this
 FD_REL_STEP = 1e-6
 CENTROID_FLOOR_PX = 0.005      # minimum per-spot position error used for weighting
+COVERAGE_MARGIN = 1.02         # sample spots this far beyond the reference hull count as extrapolated
 ADEQUATE_RMS_RATIO = 1.5       # an alternative model fitting worse than this (x the main rms) is not counted
 
 
@@ -96,6 +109,25 @@ def _weighted_fit(fun, p0, sig):
     return fit.x, cov, chi2_red
 
 
+def _free_fit(fun, p_full, free, sig):
+    """_weighted_fit over the entries of p_full where free is True; the others stay fixed.
+    Returns the full parameter vector and a full-size covariance (zero rows for fixed entries)."""
+    p_full = np.asarray(p_full, float)
+    if free is None or free.all():
+        return _weighted_fit(fun, p_full, sig)
+
+    def f(q):
+        p = p_full.copy()
+        p[free] = q
+        return fun(p)
+    q, cov_q, chi2 = _weighted_fit(f, p_full[free], sig)
+    p = p_full.copy()
+    p[free] = q
+    cov = np.zeros((len(p), len(p)))
+    cov[np.ix_(free, free)] = cov_q
+    return p, cov, chi2
+
+
 def _spot_arrays(spots):
     orders = np.array([[s.m, s.n] for s in spots], float)
     pos = np.array([[s.x, s.y] for s in spots])
@@ -139,9 +171,18 @@ class ReferenceFit:
     chi2_red: float
     g1: np.ndarray
     g2: np.ndarray
-    loo_rms: float = np.nan    # leave-one-out prediction rms, px
+    loo_rms: float = np.nan    # leave-one-out prediction rms, px (multi-image: each image held out)
     extrapolation_rms: float = np.nan  # outer ring predicted from a fit to the spots inside it, px
     t_extent: np.ndarray = None  # max |tx|, |ty| covered by the reference spots
+    t_points: np.ndarray = None  # (N, 2) tan-directions of the reference spots, for the coverage hull
+    positions: np.ndarray = None  # (N, 2) measured spot positions, px, in residual order
+    n_camera: int = None       # leading entries of params that define the camera
+    fixed_from: str = None     # calibration file holding the principal point and distortion
+    images: list = None        # multi-image fit: per-image results
+    y_ratio_ppm: float = None  # multi-image fit: period_y / period_x - 1 seen by the camera, ppm
+    u_y_ratio_ppm: float = None
+    grating_fixed_rms: float = None  # residual that turns with the grating (mean per order), px
+    grating_fixed_expected: float = None  # what that mean would be from noise alone, px
 
     @property
     def model(self):
@@ -174,36 +215,61 @@ def _reference_model(orders, steps, model):
     return fun
 
 
-def _fit_reference_spots(orders, pos, sig, steps, model, p0):
+def _fit_reference_spots(orders, pos, sig, steps, model, p0, free=None):
     fun = _reference_model(orders, steps, model)
-    return _weighted_fit(lambda q: fun(q) - pos, p0, sig)
+    return _free_fit(lambda q: fun(q) - pos, p0, free, sig)
 
 
-def fit_reference(pattern, sin_x, sin_y, F0, model=DistortionModel(), leave_one_out=True):
+def _fixed_mask(n_cam, model):
+    """Camera entries left free when a calibration file holds the principal point and distortion."""
+    free = np.ones(n_cam, bool)
+    free[[1, 2]] = False
+    free[6:6 + model.n_coef] = False
+    return free
+
+
+def _t_of(dc):
+    return dc / np.sqrt(1 - (dc ** 2).sum(axis=1, keepdims=True))
+
+
+def fit_reference(pattern, sin_x, sin_y, F0, model=DistortionModel(), leave_one_out=True, fixed=None):
     """
     Calibrates the camera from the reference pattern. sin_x, sin_y are lambda/period of the
     reference along its two axes (direction-cosine step per order). With leave_one_out, also runs
-    the leave-one-out and extrapolation checks.
+    the leave-one-out and extrapolation checks. With fixed (a CameraCalibration), the principal
+    point and distortion come from it and only F, rotation and axis offset are fitted.
     """
     orders, pos, sig = _spot_arrays(pattern.used)
     steps = np.array([sin_x, sin_y])
+    if fixed is not None:
+        model = fixed.model
     n_par = 6 + model.n_coef
     if orders.shape[0] * 2 <= n_par:
         raise RuntimeError(f"Not enough reference spots for distortion model {model.name}")
     p0 = np.r_[F0, pattern.center, np.arctan2(pattern.a1[1], pattern.a1[0]), 0.0, 0.0, 0.0]
-    base = DistortionModel(1, False)
-    if model != base:
-        # Larger models start from the converged k1 fit; from a cold start they can step off the sphere
-        p_base, _, _ = _fit_reference_spots(orders, pos, sig, steps, base, p0)
-        p0 = np.r_[p_base, np.zeros(model.n_coef - 1)]
-    p, cov, chi2 = _fit_reference_spots(orders, pos, sig, steps, model, p0)
+    free = None
+    if fixed is not None:
+        p0 = fixed.start(F0, p0[3])
+        free = _fixed_mask(n_par, model)
+        # Start the axis offset from where the pattern centre lands under the fixed camera
+        p0[4:6] = _axis_start(fixed, p0, pattern.center)
+    else:
+        base = DistortionModel(1, False)
+        if model != base:
+            # Larger models start from the converged k1 fit; from a cold start they can step off the sphere
+            p_base, _, _ = _fit_reference_spots(orders, pos, sig, steps, base, p0)
+            p0 = np.r_[p_base, np.zeros(model.n_coef - 1)]
+    p, cov, chi2 = _fit_reference_spots(orders, pos, sig, steps, model, p0, free)
+    if fixed is not None:
+        held = ~free
+        cov[np.ix_(held, held)] = fixed.cov_block
 
     loo = extrap = np.nan
     if leave_one_out:
         errs = []
         for j in range(len(orders)):
             keep = np.arange(len(orders)) != j
-            pj, _, _ = _fit_reference_spots(orders[keep], pos[keep], sig[keep], steps, model, p)
+            pj, _, _ = _fit_reference_spots(orders[keep], pos[keep], sig[keep], steps, model, p, free)
             errs.append(_reference_model(orders[j:j + 1], steps, model)(pj)[0] - pos[j])
         loo = float(np.sqrt((np.array(errs) ** 2).sum(axis=1).mean()))
 
@@ -211,17 +277,267 @@ def fit_reference(pattern, sin_x, sin_y, F0, model=DistortionModel(), leave_one_
         outer = ((np.abs(orders[:, 0]) == np.abs(orders[:, 0]).max())
                  | (np.abs(orders[:, 1]) == np.abs(orders[:, 1]).max()))
         if outer.any() and (~outer).sum() >= n_par:
-            pi, _, _ = _fit_reference_spots(orders[~outer], pos[~outer], sig[~outer], steps, model, p)
+            pi, _, _ = _fit_reference_spots(orders[~outer], pos[~outer], sig[~outer], steps, model, p,
+                                            free)
             e = _reference_model(orders[outer], steps, model)(pi) - pos[outer]
             extrap = float(np.sqrt((e ** 2).sum(axis=1).mean()))
 
-    dc = (orders * steps) @ _rot(p[3]).T
-    t = dc / np.sqrt(1 - (dc ** 2).sum(axis=1, keepdims=True))
+    t = _t_of((orders * steps) @ _rot(p[3]).T)
     R = _rot(p[3])
     return ReferenceFit(camera=_camera_from_params(p, model), phi=p[3], params=p, cov=cov,
                         residuals=_reference_model(orders, steps, model)(p) - pos, chi2_red=chi2,
                         g1=R @ [sin_x, 0.0], g2=R @ [0.0, sin_y], loo_rms=loo,
-                        extrapolation_rms=extrap, t_extent=np.abs(t).max(axis=0))
+                        extrapolation_rms=extrap, t_extent=np.abs(t).max(axis=0), t_points=t,
+                        positions=pos, n_camera=len(p),
+                        fixed_from=fixed.path if fixed is not None else None)
+
+
+def _axis_start(fixed, p0, center):
+    """Axis offset (direction cosines) that puts the zero order at `center` under the fixed camera."""
+    cam = _camera_from_params(p0, fixed.model)
+    a = np.zeros(2)
+    for _ in range(50):
+        d = center - project(np.zeros((1, 2)), cam.F, cam.pp, a, cam.k, cam.p)[0]
+        a = a + d / cam.F
+        if np.hypot(*d) < 1e-3:
+            break
+    return a
+
+
+# --- Several images of the reference at different rotations ---------------------------------
+
+@dataclass
+class RefImage:
+    """One reference image in a multi-image calibration."""
+    label: str
+    nominal_deg: float
+    orders: np.ndarray
+    pos: np.ndarray
+    sig: np.ndarray
+    outer: np.ndarray          # spots in the pattern's outer ring
+    flipped: bool = False      # labels turned by 180 deg to follow the nominal rotation
+
+
+def ref_image(pattern, label, nominal_deg, flipped=False):
+    orders, pos, sig = _spot_arrays(pattern.used)
+    outer = ((np.abs(orders[:, 0]) == outer_order(pattern.nx))
+             | (np.abs(orders[:, 1]) == outer_order(pattern.ny)))
+    return RefImage(label, nominal_deg, orders, pos, sig, outer, flipped)
+
+
+def _pose(p, i, n_cam):
+    """Rotation and zero-order offset of image i; image 0 uses the camera block's rotation."""
+    if i == 0:
+        return p[3], np.zeros(2)
+    j = n_cam + 3 * (i - 1)
+    return p[j], np.asarray(p[j + 1:j + 3])
+
+
+def _multi_model(images, steps, model, n_cam, y_ratio=False):
+    """Pixel positions of every image's spots (optionally only the spots in masks)."""
+    def fun(p, masks=None):
+        cam = _camera_from_params(p[:n_cam], model)
+        s = steps * np.array([1.0, 1.0 + p[-1]]) if y_ratio else steps
+        out = []
+        for i, im in enumerate(images):
+            phi, d = _pose(p, i, n_cam)
+            o = im.orders if masks is None else im.orders[masks[i]]
+            out.append(cam.project(d + (o * s) @ _rot(phi).T))
+        return np.concatenate(out)
+    return fun
+
+
+def _fit_multi(images, steps, model, p0, free=None, masks=None, y_ratio=False):
+    n_cam = 6 + model.n_coef
+    fun = _multi_model(images, steps, model, n_cam, y_ratio)
+    pick = (lambda a, i: a) if masks is None else (lambda a, i: a[masks[i]])
+    pos = np.concatenate([pick(im.pos, i) for i, im in enumerate(images)])
+    sig = np.concatenate([pick(im.sig, i) for i, im in enumerate(images)])
+    if free is not None and len(free) < len(p0):
+        free = np.r_[free, np.ones(len(p0) - len(free), bool)]
+    return _free_fit(lambda q: fun(q, masks) - pos, p0, free, sig)
+
+
+def _fit_pose(camera, im, steps, phi0, d0):
+    """Rotation and zero-order offset of one image with the camera held fixed."""
+    def fun(q):
+        return camera.project(q[1:3] + (im.orders * steps) @ _rot(q[0]).T) - im.pos
+    q, _, _ = _weighted_fit(fun, np.r_[phi0, d0], im.sig)
+    return q, fun(q)
+
+
+def _rms_px(res):
+    return float(np.sqrt((res ** 2).sum(axis=1).mean()))
+
+
+def fit_reference_multi(images, single_fits, sin_x, sin_y, model=DistortionModel(), fixed=None,
+                        checks=True):
+    """
+    One camera from several images of the reference grating at different rotations about the
+    beam. images: RefImage list (the first is the anchor); single_fits: a k1 fit_reference result
+    per image, the starting point. Returns a ReferenceFit whose camera serves the sample fit as
+    usual, with per-image results in .images.
+    """
+    steps = np.array([sin_x, sin_y])
+    if fixed is not None:
+        model = fixed.model
+    n_cam = 6 + model.n_coef
+    free = _fixed_mask(n_cam, model) if fixed is not None else None
+    k1 = DistortionModel(1, False)
+
+    def start(fits, mdl, src=0):
+        # Camera block from image src's single fit (with the anchor's rotation); poses from each
+        # image's own single fit
+        base = np.array(fits[src].params[:fits[src].n_camera], float)
+        base[3] = fits[0].params[3]
+        n = 6 + mdl.n_coef
+        p = base[:n] if len(base) >= n else np.r_[base, np.zeros(n - len(base))]
+        for f in fits[1:]:
+            p = np.r_[p, f.phi, (f.c - fits[0].c) / fits[0].F]
+        return p
+
+    def fit_all(imgs, fits, masks=None):
+        # A single-image fit can settle in a false minimum (principal point and k1 trading off),
+        # so the camera block is started from the anchor and from the best-fitting single image,
+        # and the better joint fit is kept
+        rms = [np.sqrt((f.residuals ** 2).sum(axis=1).mean()) for f in fits]
+        best = None
+        for src in dict.fromkeys([0, int(np.argmin(rms))]):
+            if fixed is None and model != k1:
+                pb, _, _ = _fit_multi(imgs, steps, k1, start(fits, k1, src), masks=masks)
+                p0 = np.r_[pb[:7], np.zeros(model.n_coef - 1), pb[7:]]
+            else:
+                p0 = start(fits, model, src)
+            res = _fit_multi(imgs, steps, model, p0, free, masks)
+            if best is None or res[2] < best[2]:
+                best = res
+        return best
+
+    p, cov, chi2 = fit_all(images, single_fits)
+    fun = _multi_model(images, steps, model, n_cam)
+    pos = np.concatenate([im.pos for im in images])
+    residuals = fun(p) - pos
+    camera = _camera_from_params(p[:n_cam], model)
+    if fixed is not None:
+        held = np.r_[~free, np.zeros(len(p) - n_cam, bool)]
+        cov[np.ix_(held, held)] = fixed.cov_block
+
+    # Per-image results
+    out_images, t_pts, at = [], [], 0
+    for i, im in enumerate(images):
+        phi, d = _pose(p, i, n_cam)
+        r = residuals[at:at + len(im.pos)]
+        at += len(im.pos)
+        t_pts.append(_t_of(d + (im.orders * steps) @ _rot(phi).T))
+        out_images.append(dict(label=im.label, nominal_deg=im.nominal_deg, flipped=im.flipped,
+                               rotation_deg=float(np.degrees(phi)),
+                               zero_order_offset_mrad=(d * 1e3).tolist(), spots_used=len(im.pos),
+                               rms_px=_rms_px(r), residuals=r, held_out_rms_px=None))
+    t_pts = np.concatenate(t_pts)
+
+    loo = extrap = np.nan
+    y_ratio = u_y = None
+    if checks and len(images) >= 2:
+        # Each image held out: calibrate on the others, fit only its pose, see how well it fits
+        errs = []
+        for i, im in enumerate(images):
+            others = [j for j in range(len(images)) if j != i]
+            pj, _, _ = fit_all([images[j] for j in others], [single_fits[j] for j in others])
+            cam_j = _camera_from_params(pj[:n_cam], model)
+            phi_i, d_i = _pose(p, i, n_cam)
+            # the held-out fit measures zero-order offsets from the first remaining image
+            _, r = _fit_pose(cam_j, im, steps, phi_i, d_i - _pose(p, others[0], n_cam)[1])
+            out_images[i]['held_out_rms_px'] = _rms_px(r)
+            errs.append(r)
+        loo = _rms_px(np.concatenate(errs))
+
+        # Outer rings of all images predicted from a fit to the spots inside them
+        masks = [~im.outer for im in images]
+        if all(m.sum() >= 3 for m in masks) and any(im.outer.any() for im in images):
+            pi, _, _ = fit_all(images, single_fits, masks)
+            outer = [im.outer for im in images]
+            e = fun(pi, outer) - np.concatenate([im.pos[im.outer] for im in images])
+            extrap = _rms_px(e)
+
+        # The period ratio y/x as the camera sees it, when the rotations make it observable
+        distinct = {round(im.nominal_deg % 180, 3) for im in images}
+        if len(distinct) >= 2:
+            py, cy, _ = _fit_multi(images, steps, model, np.r_[p, 0.0], free, y_ratio=True)
+            # the fitted scale is on lambda/period; the period ratio is its inverse
+            y_ratio = float((1 / (1 + py[-1]) - 1) * 1e6)
+            u_y = float(np.sqrt(cy[-1, -1]) / (1 + py[-1]) ** 2 * 1e6)
+
+    # Residual that turns with the grating: rotate each image's residual into the grating frame
+    # and average per order over the images that measured it
+    per_order = {}
+    for i, (im, info) in enumerate(zip(images, out_images)):
+        phi, _ = _pose(p, i, n_cam)
+        rg = info['residuals'] @ _rot(-phi).T
+        for (m, n), v in zip(im.orders.astype(int), rg):
+            per_order.setdefault((m, n), []).append(v)
+    multi = [np.array(v) for v in per_order.values() if len(v) >= 2]
+    g_rms = g_exp = None
+    if multi:
+        g_rms = _rms_px(np.array([v.mean(axis=0) for v in multi]))
+        total2 = (residuals ** 2).sum(axis=1).mean()
+        g_exp = float(np.sqrt(np.mean([total2 / len(v) for v in multi])))
+
+    R = _rot(p[3])
+    return ReferenceFit(camera=camera, phi=p[3], params=p, cov=cov, residuals=residuals,
+                        chi2_red=chi2, g1=R @ [sin_x, 0.0], g2=R @ [0.0, sin_y], loo_rms=loo,
+                        extrapolation_rms=extrap, t_extent=np.abs(t_pts).max(axis=0),
+                        t_points=t_pts, positions=pos, n_camera=n_cam,
+                        fixed_from=fixed.path if fixed is not None else None, images=out_images,
+                        y_ratio_ppm=y_ratio, u_y_ratio_ppm=u_y, grating_fixed_rms=g_rms,
+                        grating_fixed_expected=g_exp)
+
+
+# --- Camera calibration file ----------------------------------------------------------------
+
+@dataclass
+class CameraCalibration:
+    """Principal point and distortion held fixed in later reference fits."""
+    model: DistortionModel
+    F: float
+    pp: np.ndarray
+    k: np.ndarray              # fitted (T_SCALE) units
+    p: np.ndarray              # fitted units
+    cov_block: np.ndarray      # covariance of (ppx, ppy, k..., p1, p2), fitted units
+    path: str = None
+    info: dict = None
+
+    def start(self, F0, phi0):
+        """A reference parameter vector with this camera and the given F and rotation."""
+        tang = self.p if self.model.tangential else []
+        return np.r_[F0, self.pp, phi0, 0.0, 0.0, self.k, tang].astype(float)
+
+
+def save_calibration(path, ref_fit, info):
+    """Writes the camera of a reference fit: principal point, distortion and their covariance."""
+    model, n_cam = ref_fit.model, ref_fit.n_camera
+    held = ~_fixed_mask(n_cam, model)
+    cam = ref_fit.camera
+    data = dict(info, T_SCALE=T_SCALE, distortion_terms=model.name, F_px=float(cam.F),
+                principal_point_px=cam.pp.tolist(), k_fitted=cam.k.tolist(),
+                p_fitted=cam.p.tolist() if model.tangential else [],
+                k_opencv=cam.k_opencv.tolist(),
+                p_opencv=cam.p_opencv.tolist() if model.tangential else [],
+                covariance_names=['ppx', 'ppy'] + [f'k{i}' for i in range(1, model.n_k + 1)]
+                + (['p1', 'p2'] if model.tangential else []),
+                covariance=ref_fit.cov[:n_cam, :n_cam][np.ix_(held, held)].tolist())
+    with open(path, 'w') as f:
+        json.dump(data, f, indent=2)
+
+
+def load_calibration(path):
+    with open(path) as f:
+        d = json.load(f)
+    if abs(d['T_SCALE'] - T_SCALE) > 1e-12:
+        raise ValueError(f"{path}: written with T_SCALE {d['T_SCALE']}, this code uses {T_SCALE}")
+    model = DistortionModel.parse(d['distortion_terms'])
+    return CameraCalibration(model=model, F=d['F_px'], pp=np.array(d['principal_point_px']),
+                             k=np.array(d['k_fitted']), p=np.array(d['p_fitted'] or [0.0, 0.0]),
+                             cov_block=np.array(d['covariance']), path=path, info=d)
 
 
 @dataclass
@@ -268,9 +584,8 @@ def fit_sample(pattern, ref):
     fit = SampleFit(zero_dir=p[:2], g1=p[2:4], g2=p[4:6], cov=cov, residuals=res, chi2_red=chi2,
                     camera=cam)
 
-    dc = p[:2] + orders[:, :1] * p[2:4] + orders[:, 1:] * p[4:6]
-    t = dc / np.sqrt(1 - (dc ** 2).sum(axis=1, keepdims=True))
-    fit.n_extrapolated = int((np.abs(t) > ref.t_extent * 1.02).any(axis=1).sum())
+    t = _t_of(p[:2] + orders[:, :1] * p[2:4] + orders[:, 1:] * p[4:6])
+    fit.n_extrapolated = int(outside_coverage(t, ref.t_points).sum())
     fit.t_extent = np.abs(t).max(axis=0)
 
     # Propagate the reference calibration's covariance into |g1|, |g2| by finite differences
@@ -279,14 +594,21 @@ def fit_sample(pattern, ref):
         return np.array([np.hypot(*q[2:4]), np.hypot(*q[4:6])])
     base = fit.mags
     jac = np.zeros((2, len(ref.params)))
-    for k in range(len(ref.params)):
-        if k == 3:
-            continue           # the reference's rotation does not enter the camera
+    for k in range(ref.n_camera or len(ref.params)):
+        if k == 3 or ref.cov[k, k] == 0:
+            continue           # the rotation does not enter the camera; held entries have no spread
         dp = np.zeros(len(ref.params))
         dp[k] = FD_REL_STEP * max(abs(ref.params[k]), 1.0)
         jac[:, k] = (mags(ref.params + dp) - base) / dp[k]
     fit.u_g_calib = np.sqrt(np.diag(jac @ ref.cov @ jac.T))
     return fit
+
+
+def outside_coverage(t, t_ref, margin=None):
+    """True for directions outside the hull of the reference spots (grown by the margin)."""
+    margin = COVERAGE_MARGIN if margin is None else margin
+    c = t_ref.mean(axis=0)
+    return Delaunay(t_ref).find_simplex(c + (t - c) / margin) < 0
 
 
 def magnitude_uncertainty(g, cov2):
